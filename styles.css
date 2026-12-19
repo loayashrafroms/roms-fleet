@@ -308,3 +308,24 @@ main { padding: 0 0 calc(84px + var(--safe-b)); }
 .menu-role { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); }
 .pchip { padding: 8px 12px; border-radius: 999px; box-shadow: 0 0 0 1px var(--line); font-size: 13px; font-weight: 700; color: var(--ink); background: #fff; }
 .pchip.on { background: var(--navy); color: #fff; box-shadow: none; }
+
+/* ---------- v4: filters, time alerts, assigned follow-ups ---------- */
+.wchip small, .pchip small { display: block; font-size: 10px; font-weight: 600; opacity: .75; margin-top: 1px; }
+.wchip button { text-align: left; }
+.type-pick { display: flex; flex-wrap: wrap; gap: 8px; }
+.tchip { padding: 9px 13px; border-radius: 999px; box-shadow: 0 0 0 1px var(--line); font-size: 14px; font-weight: 700; background: #fff; color: var(--ink); }
+.tchip.on { background: var(--navy); color: #fff; box-shadow: none; }
+.type-quick { display: flex; gap: 16px; }
+.ta { padding: 14px; display: grid; gap: 10px; }
+.ta-row { display: grid; grid-template-columns: 1fr 74px auto; gap: 8px; align-items: center; font-size: 14px; }
+.ta-row input, .ta-row select { height: 38px; border: 0; box-shadow: 0 0 0 1px var(--line); border-radius: 10px; padding: 0 10px; font-size: 16px; background: #fff; min-width: 0; }
+.ta-row select { grid-column: 2 / -1; font-size: 14px; }
+.ta-row em { font-style: normal; color: var(--muted); font-size: 13px; }
+.fu-extra { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.fu-extra label { display: grid; gap: 4px; font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+.fu-extra select, .fu-extra input { height: 40px; border: 0; box-shadow: 0 0 0 1px var(--line); border-radius: 10px; padding: 0 10px; font-size: 15px; background: #fff;
+  text-transform: none; letter-spacing: 0; color: var(--ink); font-weight: 500; min-width: 0; width: 100%; }
+.note-assign { font-size: 13px; font-weight: 700; color: #1e3a8a; }
+.note-assign.late { color: var(--garage); }
+.page-title .link { font-size: 14px; }
+.ev { grid-template-columns: 60px 1fr; }

@@ -72,7 +72,10 @@
     if (diff === 1) return 'Yesterday';
     return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
   }
-  const hhmm = ts => new Date(ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const t12 = (H, M) => { H = +H; return ((H % 12) || 12) + ':' + M + (H < 12 ? 'AM' : 'PM'); };
+  const hhmm = ts => { const d = new Date(ts); return t12(d.getHours(), String(d.getMinutes()).padStart(2, '0')); };
+  // "19/Dec/2026 22:08" → "19/Dec/2026 10:08PM" (leaves times that already say AM/PM alone)
+  const to12 = s => String(s == null ? '' : s).replace(/\b(\d{1,2}):(\d{2})\b(?!\s*[AaPp][Mm])/g, (m, H, M) => +H > 23 ? m : t12(H, M));
   const pill = (key, text) => `<span class="pill s-${key || 'other'}">${h(text)}</span>`;
   const statusOf = key => STATUS.find(s => s.key === key) || { short: 'Other', label: 'Other' };
 
@@ -103,7 +106,7 @@
       store.set('snapshot', S.data); store.set('feed', S.feed); store.set('user', S.user); store.set('inbox', S.inbox);
       syncSwAuth();
       checkPush();
-      if (!silent) toast('Updated · sync ' + (S.data.lastSync || ''));
+      if (!silent) toast('Updated · sync ' + to12(S.data.lastSync || ''));
     } catch (e) {
       if (S.session) { S.offline = true; if (!silent) toast(navigator.onLine ? e.message : 'Offline — showing saved data'); }
     } finally {
@@ -169,6 +172,11 @@
     } catch (e) { toast(e.message); }
   }
   const perms = () => (S.user && S.user.perms) || { canNote: 'none' };
+  const todayStr = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+  const fmtDue = d => { const p = String(d).split('-'); return p.length === 3 ? new Date(+p[0], +p[1] - 1, +p[2]).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : d; };
+  const TYPE_LABEL = { garage: 'Went to garage', rfr: 'RFR opened', idle: 'Went idle', trip: 'Back on trip', service: 'Service' };
+  const typesFor = key => ((S.user && S.user.watchTypes) || {})[key] || Object.keys(TYPE_LABEL);
+  const typesSummary = key => { const t = typesFor(key); return t.length === 5 ? '' : t.map(x => ({ garage: 'Garage', rfr: 'RFR', idle: 'Idle', trip: 'Trip', service: 'Service' })[x]).join(', '); };
   function canNoteOn(u) {
     const p = perms();
     if (p.canNote === 'all') return true;
@@ -293,7 +301,7 @@
           <button class="avatar" id="userBtn" style="${u.picture ? `background-image:url('${h(u.picture)}')` : ''}">${u.picture ? '' : h(initials)}</button>
         </div>
       </div>
-      <div class="live ${S.offline ? 'stale' : ''}"><i></i>${S.offline ? 'Offline · saved data' : 'Live'} · Last sync ${h(d.lastSync || '—')}</div>
+      <div class="live ${S.offline ? 'stale' : ''}"><i></i>${S.offline ? 'Offline · saved data' : 'Live'} · Last sync ${h(to12(d.lastSync) || '—')}</div>
       <h2>${h(d.dataAsOf || 'Fleet Status')}</h2>
       ${u.role ? `<div class="role-line"><span class="role-tag">${h(u.role)}</span>${(u.projects || []).length ? `<span>${h(u.projects.join(' · '))}</span>` : ''}</div>` : ''}
     </header>`;
@@ -450,7 +458,7 @@
     const seen = S.inboxShownSeen == null ? S.inboxSeen : S.inboxShownSeen;
     const groups = [];
     items.forEach(e => { const k = dayLabel(e.ts || e.id); let g = groups[groups.length - 1]; if (!g || g.k !== k) groups.push(g = { k: k, items: [] }); g.items.push(e); });
-    return `<div class="sticky"><div class="page-title">Alerts <small>${items.length} for you</small></div>
+    return `<div class="sticky"><div class="page-title">Alerts ${items.length ? '<button class="link" id="clearInbox">Clear all</button>' : '<small>0 for you</small>'}</div>
       <div class="chips">${FEED_FILTERS.map(([k, l]) => `<button class="chip ${S.feedFilter === k ? 'on' : ''}" data-ff="${k}">${l}</button>`).join('')}</div></div>
       ${S.pushOn ? '' : `<div class="card push-card"><b>Get these as phone notifications</b>
         <p>${pushSupported() ? 'Turn on notifications to be alerted when your trucks change status.' : (isIOS ? 'On iPhone, first add ROMS Fleet to your Home Screen (Share → Add to Home Screen), then open it from the icon.' : 'Open ROMS Fleet in Chrome and install it to turn on notifications.')}</p>
@@ -521,7 +529,7 @@
   }
   function noteHtml(n) {
     const canDel = S.user && (perms().isOwner || (S.user.email || '').toLowerCase() === (n.authorEmail || '').toLowerCase());
-    const canClose = perms().canCloseFollowup;
+    const canClose = perms().canCloseFollowup || (n.assignedTo && n.assignedTo === (S.user.email || '').toLowerCase());
     return `<div class="note ${n.done ? 'done' : ''}">
       <div class="note-top">
         <button class="note-unit link" data-unit="${h(n.unit)}">${h(n.unit)}</button>
@@ -530,16 +538,19 @@
         </div>
       </div>
       <div class="note-text">${h(n.text)}</div>
-      <div class="note-meta">${h(n.author)} · ${h(n.time)}${n.done ? ` · done by ${h(n.doneBy)} ${h(n.doneAt)}` : ''}
+      ${n.kind === 'followup' && (n.assignedTo || n.due) ? `<div class="note-assign ${!n.done && n.due && n.due < todayStr() ? 'late' : ''}">${n.assignedTo ? '→ ' + h(n.assignedName || n.assignedTo) : ''}${n.assignedTo && n.due ? ' · ' : ''}${n.due ? (!n.done && n.due < todayStr() ? 'Overdue · was due ' : 'Due ') + h(fmtDue(n.due)) : ''}</div>` : ''}
+      <div class="note-meta">${h(n.author)} · ${h(to12(n.time))}${n.done ? ` · done by ${h(n.doneBy)} ${h(to12(n.doneAt))}` : ''}
         ${canDel ? ` · <button class="link" data-del="${h(n.id)}">Delete</button>` : ''}</div>
     </div>`;
   }
   function renderNotes() {
     const notes = S.notes || [];
-    const open = notes.filter(n => n.kind === 'followup' && !n.done);
+    const me = (S.user.email || '').toLowerCase();
+    const mine = notes.filter(n => n.kind === 'followup' && !n.done && n.assignedTo === me);
+    const open = notes.filter(n => n.kind === 'followup' && !n.done && n.assignedTo !== me);
     const rest = notes.filter(n => !(n.kind === 'followup' && !n.done)).slice(0, 60);
-    S.data.openFollowUps = open.length;
-    const c = $('#fuCount'); if (c) c.textContent = open.length + ' open';
+    S.data.openFollowUps = open.length + mine.length;
+    const c = $('#fuCount'); if (c) c.textContent = (open.length + mine.length) + ' open';
     const b = $('#notesBody'); if (!b) return;
     b.className = '';
     const p = perms(), watch = (S.user && S.user.watch) || [], wproj = (S.user && S.user.watchProjects) || [];
@@ -556,13 +567,25 @@
           <div class="watch-add"><input id="watchInput" list="truckList" placeholder="Add a truck number…" autocomplete="off"><button class="btn small" id="watchAddBtn">Watch</button>
             <datalist id="truckList">${trucks.map(t => `<option value="${h(t)}">`).join('')}</datalist></div>
           <div class="watch-list">${watch.length ? watch.map(w => { const u = S.data.units.find(x => x.unit === w);
-            return `<span class="wchip s-${u ? u.statusKey : 'other'}"><button data-unit="${h(w)}">${h(w)}</button><button class="x" data-unwatch="${h(w)}" aria-label="Stop watching">×</button></span>`; }).join('')
+            const sum = typesSummary('u:' + w);
+            return `<span class="wchip s-${u ? u.statusKey : 'other'}"><button data-wset="u:${h(w)}">${h(w)}${sum ? `<small>${h(sum)}</small>` : ''}</button><button class="x" data-unwatch="${h(w)}" aria-label="Stop watching">×</button></span>`; }).join('')
             : '<span class="hint">You’ll be notified about every status change on the trucks you add here.</span>'}</div>
         </div></div>` : ''}
       ${p.canWatch ? `<div class="section"><div class="section-h"><h3>Projects I follow</h3><span class="link">${wproj.length}</span></div>
-        <div class="card watch"><span class="hint">Tap a project to be notified about every status change on its trucks and trailers.</span>
-          <div class="watch-list">${allProjects.map(pr => `<button class="pchip ${wproj.indexOf(pr) >= 0 ? 'on' : ''}" data-wproj="${h(pr)}">${wproj.indexOf(pr) >= 0 ? '✓ ' : ''}${h(pr)}</button>`).join('')}</div>
+        <div class="card watch"><span class="hint">Tap a project to follow it. You'll be notified about status changes on its trucks and trailers.</span>
+          <div class="watch-list">${allProjects.map(pr => { const on = wproj.indexOf(pr) >= 0, sum = on ? typesSummary('p:' + pr) : '';
+            return `<button class="pchip ${on ? 'on' : ''}" ${on ? `data-wset="p:${h(pr)}"` : `data-wproj="${h(pr)}"`}>${on ? '✓ ' : ''}${h(pr)}${sum ? `<small>${h(sum)}</small>` : ''}</button>`; }).join('')}</div>
+          <span class="hint">Tap a followed project or watched truck to choose which changes notify you.</span>
         </div></div>` : ''}
+      ${p.canTimeAlerts ? (() => { const r = (S.user && S.user.alertRules) || {}; return `<div class="section"><div class="section-h"><h3>Time alerts</h3></div>
+        <div class="card ta"><span class="hint">Get told once when a truck stays stuck too long. Leave a box empty to turn that alert off.</span>
+          <label class="ta-row"><span>Idle for more than</span><input id="taIdle" type="number" min="0" inputmode="decimal" value="${r.idleHours || ''}" placeholder="—"><em>hours</em></label>
+          <label class="ta-row"><span>In garage for more than</span><input id="taGarage" type="number" min="0" inputmode="decimal" value="${r.garageDays || ''}" placeholder="—"><em>days</em></label>
+          <label class="ta-row"><span>RFR open (not in garage) for more than</span><input id="taRfr" type="number" min="0" inputmode="decimal" value="${r.rfrDays || ''}" placeholder="—"><em>days</em></label>
+          <label class="ta-row"><span>Trucks</span><select id="taScope"><option value="all" ${r.scope !== 'mine' ? 'selected' : ''}>All trucks</option><option value="mine" ${r.scope === 'mine' ? 'selected' : ''}>Only my watched trucks & followed projects</option></select></label>
+          <button class="btn small" id="taSave">Save time alerts</button>
+        </div></div>`; })() : ''}
+      ${mine.length ? `<div class="section"><div class="section-h"><h3>Assigned to me</h3><span class="link">${mine.length}</span></div><div class="card">${mine.map(noteHtml).join('')}</div></div>` : ''}
       <div class="section"><div class="section-h"><h3>Open follow-ups</h3></div>
         ${open.length ? `<div class="card">${open.map(noteHtml).join('')}</div>` : `<div class="card empty">No open follow-ups.${p.canFollowup ? ' Add one from any truck’s page.' : ''}</div>`}
         <div class="hint" style="padding:8px 4px 0">Everyone is notified about status changes on trucks with a follow-up, until the follow-up is deleted.</div></div>
@@ -584,7 +607,42 @@
       add.onclick = go; inp.onkeydown = e => { if (e.key === 'Enter') go(); };
     }
     b.querySelectorAll('[data-unwatch]').forEach(x => x.onclick = e => { e.stopPropagation(); setWatch(x.dataset.unwatch, false); });
-    b.querySelectorAll('[data-wproj]').forEach(x => x.onclick = () => setWatchProject(x.dataset.wproj, !x.classList.contains('on')));
+    b.querySelectorAll('[data-wproj]').forEach(x => x.onclick = () => setWatchProject(x.dataset.wproj, true));
+    b.querySelectorAll('[data-wset]').forEach(x => x.onclick = e => { e.stopPropagation(); openWatchSettings(x.dataset.wset); });
+    const ta = $('#taSave', b);
+    if (ta) ta.onclick = async () => {
+      const rules = { idleHours: $('#taIdle', b).value, garageDays: $('#taGarage', b).value, rfrDays: $('#taRfr', b).value, scope: $('#taScope', b).value };
+      try { const j = await api('alertRules', { rules: rules }); S.user = Object.assign({}, S.user, j.user); store.set('user', S.user); toast('Time alerts saved'); renderNotes(); }
+      catch (e) { toast(e.message); }
+    };
+  }
+  function openWatchSettings(key) {
+    const isUnit = key.indexOf('u:') === 0, name = key.slice(2);
+    let sel = typesFor(key).slice();
+    const m = document.createElement('div'); m.className = 'menu';
+    const draw = () => {
+      m.innerHTML = `<div class="menu-panel">
+        <b style="font-size:18px">${isUnit ? 'Truck ' : ''}${h(name)}</b>
+        <span class="hint">Notify me when ${isUnit ? 'this truck' : 'a truck or trailer in this project'}:</span>
+        <div class="type-pick">${Object.keys(TYPE_LABEL).map(t => `<button class="tchip ${sel.indexOf(t) >= 0 ? 'on' : ''}" data-t="${t}">${sel.indexOf(t) >= 0 ? '✓ ' : ''}${TYPE_LABEL[t]}</button>`).join('')}</div>
+        <div class="type-quick"><button class="link" data-q="problems">Problems only</button><button class="link" data-q="all">Everything</button></div>
+        <button class="btn" id="wsSave">Save</button>
+        ${isUnit ? '<button class="btn ghost" id="wsOpen">Open truck page</button>' : ''}
+        <button class="btn ghost" style="color:#dc2626" id="wsStop">${isUnit ? 'Stop watching' : 'Stop following'}</button>
+        <button class="btn ghost" id="wsCancel">Cancel</button></div>`;
+      m.querySelectorAll('[data-t]').forEach(x => x.onclick = () => { const t = x.dataset.t; sel = sel.indexOf(t) >= 0 ? sel.filter(y => y !== t) : sel.concat(t); draw(); });
+      m.querySelectorAll('[data-q]').forEach(x => x.onclick = () => { sel = x.dataset.q === 'all' ? Object.keys(TYPE_LABEL) : ['garage', 'rfr', 'idle']; draw(); });
+      $('#wsCancel', m).onclick = () => m.remove();
+      $('#wsSave', m).onclick = async () => {
+        if (!sel.length) return toast('Pick at least one change');
+        try { const j = await api('watchTypes', { key: key, types: sel }); S.user = Object.assign({}, S.user, j.user); store.set('user', S.user); m.remove(); toast('Saved'); renderNotes(); }
+        catch (e) { toast(e.message); }
+      };
+      const op = $('#wsOpen', m); if (op) op.onclick = () => { m.remove(); openUnit(name); };
+      $('#wsStop', m).onclick = () => { m.remove(); isUnit ? setWatch(name, false) : setWatchProject(name, false); };
+    };
+    m.onclick = e => { if (e.target === m) m.remove(); };
+    draw(); document.body.appendChild(m);
   }
   async function setWatchProject(project, on) {
     try {
@@ -593,6 +651,15 @@
       toast(on ? 'Following ' + project : 'Stopped following ' + project);
       if (S.tab === 'notes') renderNotes();
     } catch (e) { toast(e.message); }
+  }
+  async function loadPeople() {
+    const sel = $('#fuAssign'); if (!sel) return;
+    try {
+      if (!S.people) S.people = (await api('people')).data;
+      const cur = sel.value;
+      sel.innerHTML = '<option value="">No one (everyone sees it)</option>' + S.people.map(p => `<option value="${h(p.email)}">${h(p.name)} · ${h(p.role)}</option>`).join('');
+      sel.value = cur;
+    } catch (e) { /* keep default */ }
   }
   async function setWatch(unit, on) {
     try {
@@ -672,18 +739,21 @@
         <div class="field" id="fSup"><label>Supervisor</label><div>…</div></div>
         <div class="field" id="fHr"><label>HR code</label><div>…</div></div>
         ${field('Active WO', h(u.activeWo))}
-        ${field('WO start', h(u.woStart))}
+        ${field('WO start', h(to12(u.woStart)))}
         ${field('Latest open RFR', h(u.latestOpenRfr))}
         ${field('Days in garage', h(u.daysInGarage))}
         ${field('Garage location', u.garageLocation ? `<span class="ar">${h(u.garageLocation)}</span>` : '', 'wide')}
-        ${field('Last change', h(u.lastLog), 'wide')}
+        ${field('Last change', h(to12(u.lastLog)), 'wide')}
       </div></div>
       <div class="section"><div class="section-h"><h3>Notes &amp; follow-ups</h3></div>
         <div class="card">${canNoteOn(u) ? `<div class="compose">
           <textarea id="noteText" placeholder="Add a note about ${h(u.unit)}…" maxlength="1000"></textarea>
           <div class="compose-row">${perms().canFollowup ? '<div class="seg" id="noteKind"><button data-k="note" class="on">Note</button><button data-k="followup">Follow-up</button></div>' : '<span class="hint">Note</span>'}
           <button class="btn small" id="noteSave">Save</button></div>
-          ${perms().canFollowup ? '<span class="hint">A follow-up notifies everyone about every status change on this truck.</span>' : ''}
+          ${perms().canFollowup ? `<div class="fu-extra" id="fuExtra" style="display:none">
+            <label>Assign to<select id="fuAssign"><option value="">No one (everyone sees it)</option></select></label>
+            <label>Due date<input id="fuDue" type="date" min="${todayStr()}"></label></div>
+            <span class="hint">A follow-up notifies everyone about every status change on this truck.</span>` : ''}
         </div>` : (perms().canNote === 'projects' ? '<div class="hint pad">You can add notes to trucks in your projects only.</div>' : '')}<div id="uNotes"><div class="loading">Loading…</div></div></div>
       </div>
       <div class="section"><div class="section-h"><h3>Open RFRs</h3></div><div class="card" id="uRfr"><div class="loading">Loading…</div></div></div>
@@ -709,6 +779,8 @@
     let kind = 'note';
     sheet.querySelectorAll('#noteKind button').forEach(b => b.onclick = () => {
       kind = b.dataset.k; sheet.querySelectorAll('#noteKind button').forEach(x => x.classList.toggle('on', x === b));
+      const ex = $('#fuExtra'); if (ex) ex.style.display = kind === 'followup' ? '' : 'none';
+      if (kind === 'followup') loadPeople();
     });
     const save = $('#noteSave');
     if (save) save.onclick = async () => {
@@ -716,7 +788,9 @@
       if (!text) return toast('Write something first');
       save.disabled = true; save.textContent = 'Saving…';
       try {
-        const j = await api('addNote', { unit: sheet.dataset.unit, text: text, kind: kind });
+        const asg = $('#fuAssign'), due = $('#fuDue');
+        const j = await api('addNote', { unit: sheet.dataset.unit, text: text, kind: kind,
+          assignTo: kind === 'followup' && asg ? asg.value : '', due: kind === 'followup' && due ? due.value : '' });
         S.notes = j.data; t.value = ''; afterNotesChange(); toast(kind === 'followup' ? 'Follow-up added' : 'Note saved');
       } catch (e) { toast(e.message); }
       finally { save.disabled = false; save.textContent = 'Save'; }
@@ -737,7 +811,7 @@
       </div>`).join('') : '<div class="empty" style="padding:18px">No open or pending RFRs</div>';
     const log = d.log || [];
     $('#uHist').innerHTML = log.length ? `<div class="tl">${log.map(e => `<div class="tl-item s-${e.toKey}"><span class="tl-dot"></span>
-        <div class="tl-main"><b>${h(e.unit)}</b> ${h(e.change)}<div class="tl-time">${h(e.time)}</div></div></div>`).join('')}</div>`
+        <div class="tl-main"><b>${h(e.unit)}</b> ${h(e.change)}<div class="tl-time">${h(to12(e.time))}</div></div></div>`).join('')}</div>`
       : '<div class="empty" style="padding:18px">No recorded changes</div>';
   }
   function renderUnitNotes(id, notesFromDetail) {
@@ -767,6 +841,11 @@
     const ib = $('#installBtn'); if (ib) ib.onclick = async () => { S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; render(); };
     const ix = $('#installX'); if (ix) ix.onclick = () => { store.set('installDismissed', true); render(); };
     const po = $('main #pushOnBtn'); if (po) po.onclick = enablePush;
+    const ci = $('#clearInbox');
+    if (ci) ci.onclick = async () => {
+      if (!confirm('Clear all your notifications?')) return;
+      try { await api('clearInbox'); S.inbox = []; store.set('inbox', []); toast('Notifications cleared'); render(); } catch (e) { toast(e.message); }
+    };
     if (S.tab === 'alerts' && S.feedFilter === 'me') markInboxSeen();
   }
   function bindList() { app.querySelectorAll('#unitList [data-unit]').forEach(b => b.onclick = () => openUnit(b.dataset.unit)); }
@@ -778,7 +857,7 @@
       <div class="menu-user"><div class="avatar" style="${u.picture ? `background-image:url('${h(u.picture)}')` : ''}"></div>
         <div><b>${h(u.name || '')}</b><div style="color:var(--muted);font-size:13px">${h(u.email || '')}${u.isAdmin ? ' · admin' : ''}</div></div></div>
       <div class="menu-role"><span class="role-tag dark">${h(u.role || '')}</span>${(u.projects || []).length ? h(u.projects.join(' · ')) : ''}</div>
-      <div style="font-size:13px;color:var(--muted)">Data: ROMS Fleet Status · last sync ${h(S.data && S.data.lastSync || '—')}</div>
+      <div style="font-size:13px;color:var(--muted)">Data: ROMS Fleet Status · last sync ${h(to12(S.data && S.data.lastSync) || '—')}</div>
       ${perms().isOwner ? '<button class="btn" id="mUsers">Manage users</button>' : ''}
       <button class="btn ghost" id="mClose">Close</button>
       <button class="btn" style="background:#dc2626" id="mOut">Sign out</button></div>`;
