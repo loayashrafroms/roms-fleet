@@ -329,3 +329,8 @@ main { padding: 0 0 calc(84px + var(--safe-b)); }
 .note-assign.late { color: var(--garage); }
 .page-title .link { font-size: 14px; }
 .ev { grid-template-columns: 60px 1fr; }
+
+/* ---------- v5: Reliance logo ---------- */
+.brand-logo { display: block; width: 150px; height: auto; }
+.login-logo { display: block; width: 230px; max-width: 70vw; height: auto; margin-bottom: 6px; }
+.hero h2 { margin-top: 10px; }

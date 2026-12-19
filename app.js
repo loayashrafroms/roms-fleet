@@ -196,9 +196,9 @@
   function renderLogin() {
     closeSheet();
     app.innerHTML = `<div class="login">
-      <div class="login-mark">R</div>
+      <img class="login-logo" src="logo-white.png" alt="Reliance Operations &amp; Maintenance Services">
       <h1>ROMS Fleet</h1>
-      <p>Reliance Operations &amp; Maintenance Services<br>Live fleet status from WYZ ROMS</p>
+      <p>Live fleet status from WYZ ROMS</p>
       ${S.loginError ? `<div class="err">${h(S.loginError)}</div>` : ''}
       <div id="gbtn" class="gbtn"></div>
       <small>Sign in with your company Google account</small>
@@ -295,13 +295,13 @@
     const initials = (u.name || u.email || '?').split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase();
     return `<header class="hero">
       <div class="hero-top">
-        <div class="brand"><div class="brand-mark">R</div><div><div class="brand-title">ROMS Fleet</div><div class="brand-sub">Reliance O&amp;M Services</div></div></div>
+        <div class="brand"><img class="brand-logo" src="logo-white.png" alt="Reliance Operations &amp; Maintenance Services"></div>
         <div class="hero-actions">
           <button class="icon-btn" id="refreshBtn" aria-label="Refresh">${ICON.refresh}</button>
           <button class="avatar" id="userBtn" style="${u.picture ? `background-image:url('${h(u.picture)}')` : ''}">${u.picture ? '' : h(initials)}</button>
         </div>
       </div>
-      <div class="live ${S.offline ? 'stale' : ''}"><i></i>${S.offline ? 'Offline · saved data' : 'Live'} · Last sync ${h(to12(d.lastSync) || '—')}</div>
+      ${S.offline ? '<div class="live stale"><i></i>Offline · saved data</div>' : ''}
       <h2>${h(d.dataAsOf || 'Fleet Status')}</h2>
       ${u.role ? `<div class="role-line"><span class="role-tag">${h(u.role)}</span>${(u.projects || []).length ? `<span>${h(u.projects.join(' · '))}</span>` : ''}</div>` : ''}
     </header>`;
