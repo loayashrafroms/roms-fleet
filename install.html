@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Install ROMS Fleet</title>
+  <meta name="theme-color" content="#0b1f3a">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Roboto, -apple-system, "Segoe UI", Tahoma, sans-serif; background: #0b1f3a; color: #fff; min-height: 100vh;
+      background-image: radial-gradient(900px 500px at 50% -10%, #1d3a63 0%, #0b1f3a 65%); }
+    .wrap { max-width: 460px; margin: 0 auto; padding: calc(env(safe-area-inset-top, 0px) + 36px) 20px 40px; text-align: center; }
+    .logo { width: 88px; height: 88px; border-radius: 22px; box-shadow: 0 10px 30px #0006; }
+    h1 { margin: 16px 0 4px; font-size: 28px; }
+    .sub { color: #cbd5e1; font-size: 14px; margin: 0 0 26px; line-height: 1.5; }
+    .card { background: #fff; color: #0b1f3a; border-radius: 18px; padding: 18px; text-align: left; margin-bottom: 14px; display: none; }
+    .card.show { display: block; }
+    .card h2 { margin: 0 0 4px; font-size: 18px; display: flex; align-items: center; gap: 8px; }
+    .card p { margin: 0 0 12px; color: #64748b; font-size: 13px; line-height: 1.45; }
+    .btn { display: block; text-align: center; text-decoration: none; background: #0b1f3a; color: #fff; font-weight: 800; font-size: 16px; padding: 15px; border-radius: 14px; margin: 12px 0 4px; }
+    .btn.green { background: #4ade80; color: #0b1f3a; }
+    ol { margin: 8px 0 0; padding-left: 20px; font-size: 14px; line-height: 1.6; color: #1e293b; }
+    ol b { color: #0b1f3a; }
+    .share { display: inline-block; vertical-align: -3px; width: 16px; height: 16px; }
+    .warn { background: #fff6e0; color: #92400e; border-radius: 12px; padding: 10px 12px; font-size: 13px; margin-top: 10px; display: none; }
+    .warn.show { display: block; }
+    .other { color: #93c5fd; font-size: 13px; background: none; border: 0; text-decoration: underline; cursor: pointer; margin-top: 6px; font: inherit; }
+    .foot { color: #94a3b8; font-size: 12px; margin-top: 22px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <img class="logo" src="icon-512.png" alt="ROMS Fleet">
+    <h1>ROMS Fleet</h1>
+    <p class="sub">Reliance Operations &amp; Maintenance Services<br>Live fleet status, alerts and follow-ups</p>
+
+    <div class="card" id="android">
+      <h2>🤖 Android</h2>
+      <p>Download the app, then tap the file to install.</p>
+      <a class="btn green" href="ROMS%20Fleet.apk" download>Download ROMS Fleet (APK)</a>
+      <ol>
+        <li>Tap <b>Download</b>, then open the file.</li>
+        <li>If Android asks, allow installing from this app (<b>Chrome</b> or <b>Files</b>).</li>
+        <li>Tap <b>Install</b>, open <b>ROMS Fleet</b> and sign in with your company Google account.</li>
+      </ol>
+    </div>
+
+    <div class="card" id="iphone">
+      <h2> iPhone</h2>
+      <p>ROMS Fleet installs straight from Safari — no App Store needed.</p>
+      <div class="warn" id="notSafari">Open this page in <b>Safari</b> to install. Copy the link and paste it into Safari.</div>
+      <ol>
+        <li>Tap the <b>Share</b> button
+          <svg class="share" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>
+          at the bottom of Safari.</li>
+        <li>Scroll and tap <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+        <li>Open <b>ROMS Fleet</b> from your Home Screen and sign in with your company Google account.</li>
+        <li>In <b>Follow-ups</b>, tap <b>Turn on</b> to get notifications.</li>
+      </ol>
+      <a class="btn" href="./">Open ROMS Fleet</a>
+    </div>
+
+    <div class="card" id="desktop">
+      <h2>💻 Computer</h2>
+      <p>Open ROMS Fleet in your browser, or scan the QR code with your phone to install it there.</p>
+      <a class="btn" href="./">Open ROMS Fleet</a>
+    </div>
+
+    <button class="other" id="showAll">Show instructions for all devices</button>
+    <div class="foot">Only people added by the ROMS Fleet owner can sign in.</div>
+  </div>
+  <script>
+    var ua = navigator.userAgent;
+    var isIOS = /iP(hone|ad|od)/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    var isAndroid = /Android/i.test(ua);
+    var show = function (id) { document.getElementById(id).classList.add('show'); };
+    if (isAndroid) show('android');
+    else if (isIOS) {
+      show('iphone');
+      if (/CriOS|FxiOS|EdgiOS|OPiOS|GSA|FBAN|FBAV|Instagram|WhatsApp/i.test(ua)) document.getElementById('notSafari').classList.add('show');
+    } else { show('desktop'); show('android'); show('iphone'); document.getElementById('showAll').style.display = 'none'; }
+    document.getElementById('showAll').onclick = function () { show('android'); show('iphone'); show('desktop'); this.style.display = 'none'; };
+  </script>
+</body>
+</html>
