@@ -1,6 +1,6 @@
 // Caches the app shell so ROMS Fleet opens instantly and offline.
 // Bump VERSION whenever you change any app file.
-const VERSION = 'roms-fleet-v4';
+const VERSION = 'roms-fleet-v5';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
@@ -76,5 +76,19 @@ self.addEventListener('notificationclick', e => {
     const wins = await clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const w of wins) { if ('focus' in w) { await w.navigate(url).catch(() => {}); return w.focus(); } }
     return clients.openWindow(url);
+  })());
+});
+
+// The phone's push service renewed the registration: subscribe again and tell the server.
+self.addEventListener('pushsubscriptionchange', e => {
+  e.waitUntil((async () => {
+    try {
+      const a = await readAuth(); if (!a || !a.session) return;
+      const opts = (e.oldSubscription && e.oldSubscription.options) || null;
+      if (!opts || !opts.applicationServerKey) return;
+      const sub = e.newSubscription || await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: opts.applicationServerKey });
+      await fetch(a.api, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'subscribe', session: a.session, sub: sub.toJSON() }) });
+    } catch (err) { /* app will re-register next time it opens */ }
   })());
 });

@@ -130,8 +130,14 @@
       if (!pushSupported() || Notification.permission !== 'granted') { S.pushOn = false; return; }
       const reg = await navigator.serviceWorker.getRegistration();
       const sub = reg && await reg.pushManager.getSubscription();
-      const was = S.pushOn; S.pushOn = !!sub;
-      if (sub && !store.get('pushSent', '').includes(sub.endpoint.slice(-24))) { await api('subscribe', { sub: sub.toJSON() }); store.set('pushSent', sub.endpoint.slice(-24)); }
+      const was = S.pushOn; S.pushOn = !!sub; if (sub) store.set('pushWanted', true);
+      // Re-confirm this phone's registration once per app launch, so it survives updates and server clean-ups
+      if (sub && !checkPush.done) { checkPush.done = true; await api('subscribe', { sub: sub.toJSON() }); store.set('pushSent', sub.endpoint.slice(-24)); }
+      if (!sub && store.get('pushWanted', false) && S.data && S.data.push && !checkPush.retried) {
+        checkPush.retried = true;   // was on before but the phone lost it: quietly register again
+        const s2 = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(S.data.push.key) });
+        await api('subscribe', { sub: s2.toJSON() }); S.pushOn = true;
+      }
       if (was !== S.pushOn && S.tab === 'notes') render();
     } catch (e) { /* ignore */ }
   }
@@ -151,7 +157,7 @@
       if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(S.data.push.key) });
       await api('subscribe', { sub: sub.toJSON() }); store.set('pushSent', sub.endpoint.slice(-24));
       await syncSwAuth();
-      S.pushOn = true; toast('Notifications are on'); render();
+      S.pushOn = true; store.set('pushWanted', true); toast('Notifications are on'); render();
     } catch (e) { toast('Could not turn on notifications: ' + e.message); }
   }
   async function disablePush() {
@@ -159,7 +165,7 @@
       const reg = await navigator.serviceWorker.getRegistration();
       const sub = reg && await reg.pushManager.getSubscription();
       if (sub) { await api('unsubscribe', { endpoint: sub.endpoint }); await sub.unsubscribe(); }
-      S.pushOn = false; store.del('pushSent'); toast('Notifications are off on this phone'); render();
+      S.pushOn = false; store.del('pushSent'); store.set('pushWanted', false); toast('Notifications are off on this phone'); render();
     } catch (e) { toast(e.message); }
   }
   const perms = () => (S.user && S.user.perms) || { canNote: 'none' };
@@ -173,7 +179,7 @@
   /* ---------------- auth ---------------- */
   function signOutLocal(msg) {
     S.session = null; S.user = null; S.data = null; S.feed = null; S.inbox = [];
-    ['session', 'user', 'snapshot', 'feed', 'inbox', 'pushSent'].forEach(store.del);
+    ['session', 'user', 'snapshot', 'feed', 'inbox', 'pushSent', 'pushWanted'].forEach(store.del);
     syncSwAuth();
     S.loginError = msg || '';
     renderLogin();
