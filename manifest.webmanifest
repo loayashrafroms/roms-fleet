@@ -1,0 +1,16 @@
+{
+  "name": "ROMS Fleet Status",
+  "short_name": "ROMS Fleet",
+  "description": "Live fleet status, units, RFRs and follow-ups for Reliance Operations & Maintenance Services",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1f3a",
+  "theme_color": "#0b1f3a",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

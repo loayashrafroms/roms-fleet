@@ -1,0 +1,640 @@
+/* ROMS Fleet — mobile app (no build step, plain JS) */
+(function () {
+  'use strict';
+  const CFG = window.ROMS_CONFIG || {};
+  const $ = (s, el) => (el || document).querySelector(s);
+  const app = $('#app'), sheet = $('#sheet');
+
+  const STATUS = [
+    { key: 'trip', label: 'On Trip', short: 'On Trip' },
+    { key: 'rfr', label: 'On Trip – RFR Open', short: 'RFR Open' },
+    { key: 'garage', label: 'In Garage – Maintenance', short: 'Garage' },
+    { key: 'idle', label: 'Idle – No WO', short: 'Idle' },
+    { key: 'service', label: 'Service', short: 'Service' },
+  ];
+  const COLORS = { trip: '#16a34a', rfr: '#d97706', garage: '#dc2626', idle: '#94a3b8', service: '#1b4586', other: '#cbd5e1' };
+  const KPI_STATUS = { 'ON TRIP': 'trip', 'ON TRIP (RFR)': 'rfr', 'IN GARAGE': 'garage', 'IDLE': 'idle', 'SERVICE': 'service' };
+
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('roms.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem('roms.' + k, JSON.stringify(v)); } catch (e) { /* storage full or blocked */ } },
+    del(k) { try { localStorage.removeItem('roms.' + k); } catch (e) { /* ignore */ } },
+  };
+
+  const S = {
+    session: store.get('session', null),
+    user: store.get('user', null),
+    data: store.get('snapshot', null),
+    feed: store.get('feed', null),
+    notes: null,
+    tab: 'overview',
+    f: { q: '', status: 'all', type: 'all', project: 'all' },
+    feedFilter: 'all',
+    feedSeen: store.get('feedSeen', 0),
+    limit: 80,
+    loading: false,
+    offline: false,
+    loginError: '',
+    installEvt: null,
+  };
+
+  /* ---------------- utils ---------------- */
+  const h = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const ICON = {
+    refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+    back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
+    overview: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="9" rx="2"/><rect x="13.5" y="3" width="7.5" height="5" rx="2"/><rect x="3" y="15" width="7.5" height="6" rx="2"/><rect x="13.5" y="11" width="7.5" height="10" rx="2"/></svg>',
+    units: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M2 16V7a1 1 0 0 1 1-1h11v10"/><path d="M14 9h4l3 3.5V16h-7"/><circle cx="6.5" cy="17.5" r="2"/><circle cx="17.5" cy="17.5" r="2"/></svg>',
+    alerts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
+    notes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>',
+    check: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>',
+    share: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>',
+  };
+  function toast(msg) {
+    const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2600);
+  }
+  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  function parseTime(s) {
+    const m = String(s || '').match(/(\d{1,2})\/([A-Za-z]{3})\/(\d{4})\s+(\d{1,2}):(\d{2})/);
+    return m ? new Date(+m[3], MONTHS[m[2].toLowerCase()], +m[1], +m[4], +m[5]).getTime() : 0;
+  }
+  function dayLabel(ts) {
+    const d = new Date(ts), today = new Date(); today.setHours(0, 0, 0, 0);
+    const diff = Math.round((today - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Yesterday';
+    return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  }
+  const hhmm = ts => new Date(ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const pill = (key, text) => `<span class="pill s-${key || 'other'}">${h(text)}</span>`;
+  const statusOf = key => STATUS.find(s => s.key === key) || { short: 'Other', label: 'Other' };
+
+  /* ---------------- API ---------------- */
+  async function api(action, body) {
+    body = Object.assign({ action: action, session: S.session }, body || {});
+    let j;
+    if (window.ROMS_MOCK) j = await window.ROMS_MOCK(action, body);
+    else {
+      const res = await fetch(CFG.API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow' });
+      j = await res.json();
+    }
+    if (!j.ok) {
+      const msg = String(j.error || 'Something went wrong').replace(/^AUTH:\s*/, '');
+      if (j.auth) { signOutLocal(msg); }
+      throw new Error(msg);
+    }
+    return j;
+  }
+
+  async function loadAll(silent) {
+    if (S.loading) return;
+    S.loading = true; setSpin(true);
+    try {
+      const [snap, feed] = await Promise.all([api('snapshot'), api('feed', { limit: 200 })]);
+      S.data = snap.data; S.user = snap.user; S.feed = feed.data; S.offline = false;
+      if (!S.feedSeen && S.feed.length) { S.feedSeen = S.feed[0].ts; store.set('feedSeen', S.feedSeen); }
+      store.set('snapshot', S.data); store.set('feed', S.feed); store.set('user', S.user);
+      if (!silent) toast('Updated · sync ' + (S.data.lastSync || ''));
+    } catch (e) {
+      if (S.session) { S.offline = true; if (!silent) toast(navigator.onLine ? e.message : 'Offline — showing saved data'); }
+    } finally {
+      S.loading = false; setSpin(false);
+      if (S.session) render();
+    }
+  }
+  function setSpin(on) { const b = $('#refreshBtn'); if (b) b.classList.toggle('spin', on); }
+
+  /* ---------------- auth ---------------- */
+  function signOutLocal(msg) {
+    S.session = null; S.user = null; S.data = null; S.feed = null;
+    ['session', 'user', 'snapshot', 'feed'].forEach(store.del);
+    S.loginError = msg || '';
+    renderLogin();
+  }
+
+  function renderLogin() {
+    closeSheet();
+    app.innerHTML = `<div class="login">
+      <div class="login-mark">R</div>
+      <h1>ROMS Fleet</h1>
+      <p>Reliance Operations &amp; Maintenance Services<br>Live fleet status from WYZ ROMS</p>
+      ${S.loginError ? `<div class="err">${h(S.loginError)}</div>` : ''}
+      <div id="gbtn" class="gbtn"></div>
+      <small>Sign in with your company Google account</small>
+    </div>`;
+    if (window.ROMS_MOCK) {
+      $('#gbtn').innerHTML = '<button class="btn green" id="mockLogin">Sign in (demo)</button>';
+      $('#mockLogin').onclick = () => onCredential({ credential: 'demo' });
+      return;
+    }
+    loadGis(() => {
+      // iPhone home-screen apps can't use the sign-in popup, so use redirect there
+      const redirect = isIOS && isStandalone();
+      google.accounts.id.initialize({
+        client_id: CFG.GOOGLE_CLIENT_ID,
+        callback: onCredential,
+        ux_mode: redirect ? 'redirect' : 'popup',
+        login_uri: redirect ? CFG.API_URL : undefined,
+        auto_select: true,
+        itp_support: true,
+      });
+      google.accounts.id.renderButton($('#gbtn'), { theme: 'filled_blue', size: 'large', shape: 'pill', text: 'signin_with', width: 280 });
+      if (!redirect) google.accounts.id.prompt();
+    });
+  }
+  function loadGis(cb) {
+    if (window.google && google.accounts && google.accounts.id) return cb();
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client'; s.async = true; s.onload = cb;
+    s.onerror = () => { S.loginError = 'Could not reach Google sign-in. Check your connection.'; renderLogin(); };
+    document.head.appendChild(s);
+  }
+  async function onCredential(resp) {
+    try {
+      const j = await api('login', { idToken: resp.credential });
+      S.session = j.session; S.user = j.user; S.loginError = '';
+      store.set('session', S.session); store.set('user', S.user);
+      app.innerHTML = '<div class="splash"><div class="splash-mark">R</div><div>Loading fleet…</div></div>';
+      await loadAll(true);
+    } catch (e) { S.loginError = e.message; renderLogin(); }
+  }
+  function signOut() {
+    api('logout').catch(() => {});
+    if (window.google && google.accounts && google.accounts.id) google.accounts.id.disableAutoSelect();
+    signOutLocal('');
+  }
+
+  /* ---------------- shell ---------------- */
+  function alertCount() {
+    if (!S.feed) return 0;
+    return S.feed.filter(e => e.ts > S.feedSeen && (e.toKey === 'garage' || e.toKey === 'rfr')).length;
+  }
+  function openFollowUps() { return (S.data && S.data.openFollowUps) || 0; }
+
+  function render() {
+    if (!S.session) return renderLogin();
+    if (!S.data) { app.innerHTML = '<div class="splash"><div class="splash-mark">R</div><div>Loading fleet…</div></div>'; return; }
+    const y = window.scrollY;
+    let body = '';
+    if (S.tab === 'overview') body = viewOverview();
+    else if (S.tab === 'units') body = viewUnits();
+    else if (S.tab === 'alerts') body = viewAlerts();
+    else body = viewNotesShell();
+    const ac = alertCount(), fu = openFollowUps();
+    app.innerHTML = `<main>${body}</main>
+      <nav class="tabbar">
+        ${tabBtn('overview', 'Overview', ICON.overview)}
+        ${tabBtn('units', 'Units', ICON.units)}
+        ${tabBtn('alerts', 'Alerts', ICON.alerts, ac)}
+        ${tabBtn('notes', 'Follow-ups', ICON.notes, fu)}
+      </nav>`;
+    bind();
+    if (S.tab === 'notes') loadNotes();
+    if (render.keepScroll) window.scrollTo(0, y);
+    render.keepScroll = false;
+    if (navigator.setAppBadge) { ac ? navigator.setAppBadge(ac).catch(() => {}) : navigator.clearAppBadge().catch(() => {}); }
+  }
+  function tabBtn(id, label, icon, badge) {
+    return `<button data-tab="${id}" class="${S.tab === id ? 'on' : ''}">${icon}<span>${label}</span>${badge ? `<span class="badge">${badge > 99 ? '99+' : badge}</span>` : ''}</button>`;
+  }
+  function setTab(t) {
+    S.tab = t;
+    if (t === 'alerts' && S.feed && S.feed.length) { /* mark seen after showing */ setTimeout(() => { S.feedSeen = S.feed[0].ts; store.set('feedSeen', S.feedSeen); }, 1500); }
+    history.replaceState(null, '', '#' + t);
+    window.scrollTo(0, 0); render();
+  }
+
+  function heroHtml() {
+    const d = S.data, u = S.user || {};
+    const initials = (u.name || u.email || '?').split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase();
+    return `<header class="hero">
+      <div class="hero-top">
+        <div class="brand"><div class="brand-mark">R</div><div><div class="brand-title">ROMS Fleet</div><div class="brand-sub">Reliance O&amp;M Services</div></div></div>
+        <div class="hero-actions">
+          <button class="icon-btn" id="refreshBtn" aria-label="Refresh">${ICON.refresh}</button>
+          <button class="avatar" id="userBtn" style="${u.picture ? `background-image:url('${h(u.picture)}')` : ''}">${u.picture ? '' : h(initials)}</button>
+        </div>
+      </div>
+      <div class="live ${S.offline ? 'stale' : ''}"><i></i>${S.offline ? 'Offline · saved data' : 'Live'} · Last sync ${h(d.lastSync || '—')}</div>
+      <h2>${h(d.dataAsOf || 'Fleet Status')}</h2>
+    </header>`;
+  }
+
+  /* ---------------- overview ---------------- */
+  function counts(units) {
+    const c = { all: units.length, trip: 0, rfr: 0, garage: 0, idle: 0, service: 0, other: 0 };
+    units.forEach(u => { c[u.statusKey] = (c[u.statusKey] || 0) + 1; });
+    return c;
+  }
+  function kpi(label) { return (S.data.kpis || []).find(k => k.label === label); }
+
+  function viewOverview() {
+    const d = S.data, c = counts(d.units);
+    const avail = kpi('FLEET AVAILABILITY'), util = kpi('UTILISATION');
+    const availPct = parseFloat(avail ? avail.value : 0) || 0;
+    const R = 46, C = 2 * Math.PI * R;
+    const mixKeys = ['trip', 'rfr', 'garage', 'idle', 'service'];
+    const total = d.units.length || 1;
+
+    const tiles = (d.kpis || []).filter(k => KPI_STATUS[k.label]).map(k => {
+      const key = KPI_STATUS[k.label];
+      return `<button class="card tile s-${key}" data-status="${key}"><div class="t-label">${h(k.label)}</div><div class="t-val num">${h(k.value)}</div><div class="t-note">${h(k.note.replace(/^[\d.]+% of fleet\s*·\s*/, ''))}</div></button>`;
+    }).join('');
+    const totalK = kpi('TOTAL FLEET');
+    const totalTile = totalK ? `<button class="card tile" data-status="all" style="background:#0b1f3a;color:#fff"><div class="t-label" style="color:#93c5fd">${h(totalK.label)}</div><div class="t-val num">${h(totalK.value)}</div><div class="t-note" style="color:#cbd5e1">${h(totalK.note)}</div></button>` : '';
+    const secondary = (d.kpis || []).filter(k => !KPI_STATUS[k.label] && k.label !== 'TOTAL FLEET' && k.label !== 'FLEET AVAILABILITY');
+
+    // project status bars from units
+    const byProj = {};
+    d.units.forEach(u => { const p = u.projectBase || '—'; (byProj[p] = byProj[p] || []).push(u); });
+    const projects = (d.projects || []).filter(p => !p.isTotal && (+p.totalActive > 0));
+    const totalRow = (d.projects || []).find(p => p.isTotal);
+
+    const att = (d.attention || []).map(sec => {
+      const valIdx = sec.headers.findIndex(x => /time|days/i.test(x));
+      const subIdx = sec.headers.findIndex(x => /driver|location/i.test(x));
+      const projIdx = sec.headers.findIndex(x => /project/i.test(x));
+      return `<div class="card att"><div class="att-h"><span class="dot"></span>${h(titleCase(sec.title))}</div>
+        ${sec.rows.map(r => `<button class="att-row" data-unit="${h(r[0])}">
+          <div class="att-unit">${h(r[0])}</div>
+          <div><div class="att-sub ar">${h(r[subIdx] || '')}</div><div class="att-sub">${h(r[projIdx] || '—')}</div></div>
+          <div class="att-val">${h(r[valIdx] || '')}${/^\d+$/.test(r[valIdx] || '') ? ' days' : ''}</div></button>`).join('')}
+      </div>`;
+    }).join('');
+
+    return `${heroHtml()}
+      <div class="card overview-card">
+        <div class="ring">
+          <svg viewBox="0 0 112 112"><circle cx="56" cy="56" r="${R}" fill="none" stroke="#e2e8f0" stroke-width="12"/>
+          <circle cx="56" cy="56" r="${R}" fill="none" stroke="#2563eb" stroke-width="12" stroke-linecap="round"
+            stroke-dasharray="${(C * availPct / 100).toFixed(1)} ${C.toFixed(1)}"/></svg>
+          <div class="ring-c"><div><b class="num">${h(avail ? avail.value : '—')}</b><span>Availability</span></div></div>
+        </div>
+        <div class="mix-rows">
+          <div class="mix-row"><i style="background:#0b1f3a"></i><span>Total fleet</span><b class="num">${h(totalK ? totalK.value : c.all)}</b></div>
+          <div class="mix-row"><i style="background:#2563eb"></i><span>Utilisation</span><b class="num">${h(util ? util.value : '—')}</b></div>
+          <div class="mix-row"><i style="background:#16a34a"></i><span>Working now</span><b class="num">${c.trip + c.rfr}</b></div>
+        </div>
+        <div class="mixbar">${mixKeys.map(k => `<span style="width:${(c[k] / total * 100).toFixed(2)}%;background:${COLORS[k]}"></span>`).join('')}</div>
+      </div>
+      ${installBanner()}
+      <div class="section" style="padding-top:4px"><div class="tiles">${tiles}${totalTile}</div></div>
+      <div class="section"><div class="section-h"><h3>Key metrics</h3></div>
+        <div class="chips-scroll">${secondary.map(k => `<div class="card metric"><b class="num">${h(k.value)}</b><span>${h(titleCase(k.label))}</span></div>`).join('')}</div>
+      </div>
+      <div class="section"><div class="section-h"><h3>Projects</h3>${totalRow ? `<span class="link">${h(totalRow.totalActive)} active · ${totalRow.utilisationPct}%</span>` : ''}</div>
+        ${projects.map(p => {
+          const us = byProj[p.project] || [], pc = counts(us), n = us.length || 1;
+          return `<button class="card proj" data-project="${h(p.project)}">
+            <div class="proj-top"><div class="proj-name">${h(p.project)}</div><div class="proj-util num">${p.utilisationPct}%<small>util.</small></div></div>
+            <div class="proj-bar">${mixKeys.map(k => `<span style="width:${(pc[k] / n * 100).toFixed(2)}%;background:${COLORS[k]}"></span>`).join('')}</div>
+            <div class="proj-meta"><span><b>${h(p.totalActive)}</b> active</span><span><b>${h(p.rfrOpen)}</b> RFR open</span><span><b>${h(p.maintenance)}</b> maint.</span><span><b>${h(p['24hRest'] || p.h24Rest || '0')}</b> 24H rest</span></div>
+          </button>`;
+        }).join('')}
+      </div>
+      <div class="section"><div class="section-h"><h3>Needs attention</h3></div>${att || '<div class="empty">Nothing flagged</div>'}</div>
+      <div style="height:12px"></div>`;
+  }
+  function titleCase(s) {
+    return String(s).toLowerCase().replace(/\b([a-z])/g, m => m.toUpperCase()).replace(/\bRfr\b/g, 'RFR').replace(/\b24h\b/gi, '24H').replace(/\(trucks\)/i, '(trucks)');
+  }
+  function installBanner() {
+    if (isStandalone() || store.get('installDismissed', false)) return '';
+    if (S.installEvt) return `<div class="card install"><div>${ICON.share}</div><div><b>Install ROMS Fleet</b>Add it to your home screen</div><button class="btn small" id="installBtn">Install</button><button class="x" id="installX">×</button></div>`;
+    if (isIOS) return `<div class="card install"><div>${ICON.share}</div><div><b>Install on iPhone</b>Tap Share, then “Add to Home Screen”</div><button class="x" id="installX">×</button></div>`;
+    return '';
+  }
+
+  /* ---------------- units ---------------- */
+  function filteredUnits() {
+    const f = S.f, q = f.q.trim().toLowerCase();
+    return S.data.units.filter(u =>
+      (f.status === 'all' || u.statusKey === f.status) &&
+      (f.type === 'all' || u.type === f.type) &&
+      (f.project === 'all' || u.projectBase === f.project || (f.project === '—' && !u.projectBase)) &&
+      (!q || [u.unit, u.paired, u.driver, u.activeWo, u.project, u.latestOpenRfr, u.garageLocation].join(' ').toLowerCase().indexOf(q) >= 0));
+  }
+  function unitCard(u) {
+    const notes = (S.data.noteCounts || {})[u.unit];
+    return `<button class="card unit s-${u.statusKey}" data-unit="${h(u.unit)}">
+      <div class="unit-id">${h(u.unit)}${u.paired ? `<small>+ ${h(u.paired)}</small>` : ''}</div>
+      <div>${pill(u.statusKey, statusOf(u.statusKey).short)}</div>
+      <div class="unit-line"><span class="ar">${h(u.driver || 'No driver')}</span></div>
+      <div class="unit-line">
+        <span class="muted">${h(u.type)}</span>
+        ${u.projectBase ? `<span class="tag">${h(u.projectBase)}</span>` : ''}${u.rest ? '<span class="tag rest">24H Rest</span>' : ''}
+        ${notes ? `<span class="tag tnote">${notes} note${notes > 1 ? 's' : ''}</span>` : ''}
+        <span class="muted" style="margin-left:auto">${h(u.timeInStatus)}</span>
+      </div>
+      ${u.statusKey === 'garage' && u.garageLocation ? `<div class="unit-line"><span class="muted">${h(u.daysInGarage)} days in garage ·</span><span class="muted ar">${h(u.garageLocation)}</span></div>` : ''}
+    </button>`;
+  }
+  function viewUnits() {
+    const all = S.data.units;
+    const base = all.filter(u => (S.f.type === 'all' || u.type === S.f.type) && (S.f.project === 'all' || u.projectBase === S.f.project || (S.f.project === '—' && !u.projectBase)));
+    const c = counts(base);
+    const list = filteredUnits();
+    const projects = Array.from(new Set(all.map(u => u.projectBase || '—'))).sort((a, b) => a === '—' ? 1 : b === '—' ? -1 : a.localeCompare(b));
+    return `<div class="sticky">
+      <div class="page-title">Units <small>${list.length} of ${all.length}</small></div>
+      <label class="search">${ICON.search}<input id="q" type="search" placeholder="Unit, driver, WO, RFR…" value="${h(S.f.q)}" autocomplete="off"></label>
+      <div class="chips">
+        <button class="chip ${S.f.status === 'all' ? 'on' : ''}" data-fs="all">All <em>${c.all}</em></button>
+        ${STATUS.map(s => `<button class="chip s-${s.key} ${S.f.status === s.key ? 'on' : ''}" data-fs="${s.key}">${s.short} <em>${c[s.key] || 0}</em></button>`).join('')}
+      </div>
+      <div class="filters2">
+        <div class="seg">${['all', 'Truck', 'Trailer'].map(t => `<button data-ft="${t}" class="${S.f.type === t ? 'on' : ''}">${t === 'all' ? 'All' : t + 's'}</button>`).join('')}</div>
+        <select class="select" id="fp"><option value="all">All projects</option>${projects.map(p => `<option ${S.f.project === p ? 'selected' : ''} value="${h(p)}">${p === '—' ? 'No project' : h(p)}</option>`).join('')}</select>
+      </div>
+    </div>
+    <div class="list" id="unitList">${list.slice(0, S.limit).map(unitCard).join('') || '<div class="empty">No units match</div>'}</div>
+    ${list.length > S.limit ? `<button class="more" id="moreBtn">Show ${Math.min(80, list.length - S.limit)} more</button>` : ''}
+    <div style="height:16px"></div>`;
+  }
+  function refreshUnitList() {
+    const list = filteredUnits();
+    $('#unitList').innerHTML = list.slice(0, S.limit).map(unitCard).join('') || '<div class="empty">No units match</div>';
+    const t = $('.page-title small'); if (t) t.textContent = list.length + ' of ' + S.data.units.length;
+    const m = $('#moreBtn'); if (m) m.style.display = list.length > S.limit ? '' : 'none';
+  }
+
+  /* ---------------- alerts ---------------- */
+  const FEED_FILTERS = [['all', 'All'], ['attn', 'Garage & RFR'], ['trip', 'Started trip'], ['idle', 'Went idle'], ['service', 'Service']];
+  function viewAlerts() {
+    const feed = (S.feed || []).filter(e => {
+      if (S.feedFilter === 'all') return true;
+      if (S.feedFilter === 'attn') return e.toKey === 'garage' || e.toKey === 'rfr';
+      return e.toKey === S.feedFilter;
+    });
+    const groups = [];
+    feed.forEach(e => { const k = dayLabel(e.ts); let g = groups[groups.length - 1]; if (!g || g.k !== k) groups.push(g = { k: k, items: [] }); g.items.push(e); });
+    const p = S.data.push || {};
+    return `<div class="sticky"><div class="page-title">Alerts <small>${feed.length} changes</small></div>
+      <div class="chips">${FEED_FILTERS.map(([k, l]) => `<button class="chip ${S.feedFilter === k ? 'on' : ''}" data-ff="${k}">${l}</button>`).join('')}</div></div>
+      ${p.enabled ? `<div class="card push-card"><b>Get push alerts on this phone</b>
+        <p>Install the free <b>ntfy</b> app and subscribe to the ROMS topic. You'll be notified when a unit goes into the garage or opens an RFR.</p>
+        <div class="row"><a class="btn green small" href="${h(p.server.replace(/\/$/, '') + '/' + p.topic)}" target="_blank" rel="noopener">Open topic</a>
+        <button class="btn light small" id="copyTopic">Copy topic name</button></div></div>` : ''}
+      ${groups.map(g => `<div class="day">${h(g.k)}</div><div class="card group">${g.items.map(e => `
+        <button class="ev ${e.ts > S.feedSeen ? 'new' : ''}" data-unit="${h(e.unit)}">
+          <div class="ev-time">${hhmm(e.ts)}</div>
+          <div><div class="ev-title">${h(e.unit)} <small>${h(e.type)}</small></div>
+            <div class="ev-flow">${pill(e.fromKey, statusOf(e.fromKey).short)}<span class="arrow">→</span>${pill(e.toKey, statusOf(e.toKey).short)}</div>
+            <div class="ev-sub">${h(changeDetail(e.change))}</div></div>
+        </button>`).join('')}</div>`).join('') || '<div class="empty">No changes yet</div>'}
+      <div style="height:16px"></div>`;
+  }
+  function changeDetail(c) {
+    // "Idle – No WO → On Trip (WO-2612-01211) · after 6 Hours" → "WO-2612-01211 · after 6 Hours"
+    const m = String(c || '').split('→'); const tail = m.length > 1 ? m.slice(1).join('→') : c;
+    const wo = (tail.match(/\(([^)]+)\)/) || [])[1] || '';
+    const after = (tail.match(/·\s*(.+)$/) || [])[1] || '';
+    return [wo, after].filter(Boolean).join(' · ') || c;
+  }
+
+  /* ---------------- follow-ups / notes ---------------- */
+  function viewNotesShell() {
+    return `<div class="sticky"><div class="page-title">Follow-ups <small id="fuCount"></small></div></div><div id="notesBody" class="loading">Loading notes…</div>`;
+  }
+  async function loadNotes() {
+    try {
+      const j = await api('notes'); S.notes = j.data;
+      if (S.tab === 'notes') renderNotes();
+    } catch (e) { const b = $('#notesBody'); if (b) b.innerHTML = `<div class="empty">${h(e.message)}</div>`; }
+  }
+  function noteHtml(n) {
+    const canDel = S.user && (S.user.isAdmin || (S.user.email || '').toLowerCase() === (n.authorEmail || '').toLowerCase());
+    return `<div class="note ${n.done ? 'done' : ''}">
+      <div class="note-top">
+        <button class="note-unit link" data-unit="${h(n.unit)}">${h(n.unit)}</button>
+        <div class="note-actions">
+          ${n.kind === 'followup' ? `<button class="check ${n.done ? 'on' : ''}" data-done="${h(n.id)}" data-val="${n.done ? 0 : 1}" aria-label="Mark done">${n.done ? ICON.check : ''}</button>` : '<span class="tag tnote">Note</span>'}
+        </div>
+      </div>
+      <div class="note-text">${h(n.text)}</div>
+      <div class="note-meta">${h(n.author)} · ${h(n.time)}${n.done ? ` · done by ${h(n.doneBy)} ${h(n.doneAt)}` : ''}
+        ${canDel ? ` · <button class="link" data-del="${h(n.id)}">Delete</button>` : ''}</div>
+    </div>`;
+  }
+  function renderNotes() {
+    const notes = S.notes || [];
+    const open = notes.filter(n => n.kind === 'followup' && !n.done);
+    const rest = notes.filter(n => !(n.kind === 'followup' && !n.done)).slice(0, 60);
+    S.data.openFollowUps = open.length;
+    const c = $('#fuCount'); if (c) c.textContent = open.length + ' open';
+    const b = $('#notesBody'); if (!b) return;
+    b.className = '';
+    b.innerHTML = `<div class="section"><div class="section-h"><h3>Open follow-ups</h3></div>
+        ${open.length ? `<div class="card">${open.map(noteHtml).join('')}</div>` : '<div class="card empty">No open follow-ups. Add one from any unit.</div>'}</div>
+      <div class="section"><div class="section-h"><h3>Recent notes &amp; done</h3></div>
+        ${rest.length ? `<div class="card">${rest.map(noteHtml).join('')}</div>` : '<div class="card empty">Nothing yet</div>'}</div>
+      <div style="height:16px"></div>`;
+    bindNotes(b);
+  }
+  function bindNotes(root) {
+    root.querySelectorAll('[data-done]').forEach(el => el.onclick = async e => {
+      e.stopPropagation();
+      try { const j = await api('setNoteDone', { id: el.dataset.done, done: el.dataset.val === '1' }); S.notes = j.data; afterNotesChange(); toast(el.dataset.val === '1' ? 'Marked done' : 'Reopened'); }
+      catch (err) { toast(err.message); }
+    });
+    root.querySelectorAll('[data-del]').forEach(el => el.onclick = async e => {
+      e.stopPropagation();
+      if (!confirm('Delete this note?')) return;
+      try { const j = await api('deleteNote', { id: el.dataset.del }); S.notes = j.data; afterNotesChange(); toast('Deleted'); }
+      catch (err) { toast(err.message); }
+    });
+    root.querySelectorAll('[data-unit]').forEach(el => el.onclick = () => openUnit(el.dataset.unit));
+  }
+  function afterNotesChange() {
+    const nc = {}; (S.notes || []).forEach(n => { nc[n.unit] = (nc[n.unit] || 0) + 1; });
+    S.data.noteCounts = nc; S.data.openFollowUps = (S.notes || []).filter(n => n.kind === 'followup' && !n.done).length;
+    store.set('snapshot', S.data);
+    if (S.tab === 'notes') renderNotes();
+    const badge = $('[data-tab="notes"] .badge'), fu = S.data.openFollowUps;
+    const btn = $('[data-tab="notes"]');
+    if (btn) { if (badge) badge.remove(); if (fu) btn.insertAdjacentHTML('beforeend', `<span class="badge">${fu}</span>`); }
+    if (sheet.classList.contains('open') && sheet.dataset.unit) renderUnitNotes(sheet.dataset.unit);
+  }
+
+  /* ---------------- unit sheet ---------------- */
+  let unitDetail = null;
+  function openUnit(id) {
+    const u = S.data.units.find(x => x.unit === id);
+    sheet.dataset.unit = id;
+    unitDetail = null;
+    sheet.innerHTML = unitSheetHtml(id, u);
+    sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); sheet.scrollTop = 0;
+    document.body.style.overflow = 'hidden';
+    if (location.hash !== '#unit=' + encodeURIComponent(id)) history.pushState({ unit: id }, '', '#unit=' + encodeURIComponent(id));
+    bindSheet();
+    api('unit', { unit: id }).then(j => {
+      if (sheet.dataset.unit !== id) return;
+      unitDetail = j.data;
+      fillUnitExtras();
+    }).catch(e => { const x = $('#uHist'); if (x) x.innerHTML = `<div class="empty">${h(e.message)}</div>`; });
+  }
+  function closeSheet() {
+    sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); sheet.dataset.unit = '';
+    document.body.style.overflow = '';
+  }
+  window.addEventListener('popstate', () => { if (sheet.classList.contains('open')) closeSheet(); });
+
+  function field(label, val, cls) {
+    return `<div class="field ${cls || ''}"><label>${h(label)}</label><div>${val || '<span style="color:#94a3b8">—</span>'}</div></div>`;
+  }
+  function unitSheetHtml(id, u) {
+    if (!u) return `<div class="sh-head"><div class="sh-nav"><button class="icon-btn" id="shBack">${ICON.back}</button></div><div class="sh-title"><h2>${h(id)}</h2></div></div><div class="empty">This unit isn't on the Fleet Status board.</div>`;
+    const pairedLink = u.paired && S.data.units.some(x => x.unit === u.paired) ? `<a href="#" data-open="${h(u.paired)}">${h(u.paired)} ›</a>` : h(u.paired);
+    return `<div class="sh-head">
+        <div class="sh-nav"><button class="icon-btn" id="shBack" aria-label="Back">${ICON.back}</button>
+          <button class="icon-btn" id="shShare" aria-label="Share">${ICON.share}</button></div>
+        <div class="sh-title"><h2>${h(u.unit)}</h2><span>${h(u.type)}${u.paired ? ' · paired with ' + h(u.paired) : ''}</span></div>
+        <div class="sh-status">${pill(u.statusKey, u.status)}<span class="since">for ${h(u.timeInStatus)}</span>${u.rest ? '<span class="tag rest">24H Rest</span>' : ''}</div>
+      </div>
+      <div class="sh-wrap">
+      <div class="section"><div class="card grid2">
+        ${field('Project', h(u.projectBase))}
+        ${field('Paired unit', pairedLink)}
+        ${field('Driver', u.driver ? `<span class="ar">${h(u.driver)}</span>` : '', 'wide')}
+        <div class="field" id="fSup"><label>Supervisor</label><div>…</div></div>
+        <div class="field" id="fHr"><label>HR code</label><div>…</div></div>
+        ${field('Active WO', h(u.activeWo))}
+        ${field('WO start', h(u.woStart))}
+        ${field('Latest open RFR', h(u.latestOpenRfr))}
+        ${field('Days in garage', h(u.daysInGarage))}
+        ${field('Garage location', u.garageLocation ? `<span class="ar">${h(u.garageLocation)}</span>` : '', 'wide')}
+        ${field('Last change', h(u.lastLog), 'wide')}
+      </div></div>
+      <div class="section"><div class="section-h"><h3>Notes &amp; follow-ups</h3></div>
+        <div class="card"><div class="compose">
+          <textarea id="noteText" placeholder="Add a note about ${h(u.unit)}…" maxlength="1000"></textarea>
+          <div class="compose-row"><div class="seg" id="noteKind"><button data-k="note" class="on">Note</button><button data-k="followup">Follow-up</button></div>
+          <button class="btn small" id="noteSave">Save</button></div>
+        </div><div id="uNotes"><div class="loading">Loading…</div></div></div>
+      </div>
+      <div class="section"><div class="section-h"><h3>Open RFRs</h3></div><div class="card" id="uRfr"><div class="loading">Loading…</div></div></div>
+      <div class="section"><div class="section-h"><h3>Status history</h3></div><div class="card" id="uHist"><div class="loading">Loading…</div></div></div>
+      <div style="height:calc(30px + var(--safe-b))"></div></div>`;
+  }
+  function bindSheet() {
+    const back = $('#shBack');
+    if (back) back.onclick = () => {
+      if (history.state && history.state.unit) history.back();
+      else { closeSheet(); history.replaceState(null, '', location.pathname + '#' + S.tab); }
+    };
+    const share = $('#shShare');
+    if (share) share.onclick = () => {
+      const u = S.data.units.find(x => x.unit === sheet.dataset.unit); if (!u) return;
+      const text = `${u.unit}${u.paired ? ' + ' + u.paired : ''} — ${u.status} (${u.timeInStatus})\n${u.projectBase || ''} · ${u.driver || ''}${u.activeWo ? '\n' + u.activeWo : ''}${u.latestOpenRfr ? '\nRFR ' + u.latestOpenRfr : ''}`;
+      if (navigator.share) navigator.share({ text: text }).catch(() => {});
+      else navigator.clipboard.writeText(text).then(() => toast('Copied'));
+    };
+    sheet.querySelectorAll('[data-open]').forEach(a => a.onclick = e => { e.preventDefault(); history.replaceState(null, '', location.href); openUnit(a.dataset.open); });
+    let kind = 'note';
+    sheet.querySelectorAll('#noteKind button').forEach(b => b.onclick = () => {
+      kind = b.dataset.k; sheet.querySelectorAll('#noteKind button').forEach(x => x.classList.toggle('on', x === b));
+    });
+    const save = $('#noteSave');
+    if (save) save.onclick = async () => {
+      const t = $('#noteText'), text = t.value.trim();
+      if (!text) return toast('Write something first');
+      save.disabled = true; save.textContent = 'Saving…';
+      try {
+        const j = await api('addNote', { unit: sheet.dataset.unit, text: text, kind: kind });
+        S.notes = j.data; t.value = ''; afterNotesChange(); toast(kind === 'followup' ? 'Follow-up added' : 'Note saved');
+      } catch (e) { toast(e.message); }
+      finally { save.disabled = false; save.textContent = 'Save'; }
+    };
+  }
+  function fillUnitExtras() {
+    const d = unitDetail; if (!d) return;
+    const sup = $('#fSup div'), hr = $('#fHr div');
+    if (sup) sup.textContent = (d.pm && d.pm.supervisor) || '—';
+    if (hr) hr.textContent = (d.pm && d.pm.hrCode) || '—';
+    if (d.notes) { S.notes = S.notes || null; }
+    renderUnitNotes(sheet.dataset.unit, d.notes);
+    const open = (d.rfrs || []);
+    $('#uRfr').innerHTML = open.length ? open.map(r => `<div class="rfr">
+        <div class="rfr-top"><span>RFR ${h(r.rfrCode)}</span><span>${pill(/open/i.test(r.status) ? 'garage' : 'rfr', r.status)}</span></div>
+        <div>${h(r.currentStage)}${r.planningDecision ? ' · ' + h(r.planningDecision) : ''} · <span class="ar">${h(r.location)}</span></div>
+        <div style="color:var(--muted)">Notified ${h(r.notificationDate)}${r.mwoCode ? ' · ' + h(r.mwoCode) : ''}</div>
+      </div>`).join('') : '<div class="empty" style="padding:18px">No open or pending RFRs</div>';
+    const log = d.log || [];
+    $('#uHist').innerHTML = log.length ? `<div class="tl">${log.map(e => `<div class="tl-item s-${e.toKey}"><span class="tl-dot"></span>
+        <div class="tl-main"><b>${h(e.unit)}</b> ${h(e.change)}<div class="tl-time">${h(e.time)}</div></div></div>`).join('')}</div>`
+      : '<div class="empty" style="padding:18px">No recorded changes</div>';
+  }
+  function renderUnitNotes(id, notesFromDetail) {
+    const box = $('#uNotes'); if (!box) return;
+    const u = S.data.units.find(x => x.unit === id);
+    const ids = [id]; if (u && u.paired) ids.push(u.paired);
+    const notes = S.notes ? S.notes.filter(n => ids.indexOf(n.unit) >= 0) : (notesFromDetail || []);
+    box.innerHTML = notes.length ? notes.map(noteHtml).join('') : '<div class="empty" style="padding:16px">No notes yet</div>';
+    bindNotes(box);
+  }
+
+  /* ---------------- events ---------------- */
+  function bind() {
+    app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+    const rb = $('#refreshBtn'); if (rb) rb.onclick = () => loadAll(false);
+    const ub = $('#userBtn'); if (ub) ub.onclick = userMenu;
+    app.querySelectorAll('[data-status]').forEach(b => b.onclick = () => { S.f = { q: '', status: b.dataset.status, type: 'all', project: 'all' }; S.limit = 80; setTab('units'); });
+    app.querySelectorAll('[data-project]').forEach(b => b.onclick = () => { S.f = { q: '', status: 'all', type: 'all', project: b.dataset.project }; S.limit = 80; setTab('units'); });
+    app.querySelectorAll('main [data-unit]').forEach(b => b.onclick = () => openUnit(b.dataset.unit));
+    app.querySelectorAll('[data-fs]').forEach(b => b.onclick = () => { S.f.status = b.dataset.fs; S.limit = 80; render.keepScroll = false; render(); });
+    app.querySelectorAll('[data-ft]').forEach(b => b.onclick = () => { S.f.type = b.dataset.ft; S.limit = 80; render(); });
+    app.querySelectorAll('[data-ff]').forEach(b => b.onclick = () => { S.feedFilter = b.dataset.ff; render(); });
+    const fp = $('#fp'); if (fp) fp.onchange = () => { S.f.project = fp.value; S.limit = 80; render(); };
+    const q = $('#q');
+    if (q) q.oninput = () => { S.f.q = q.value; S.limit = 80; refreshUnitList(); bindList(); };
+    const more = $('#moreBtn'); if (more) more.onclick = () => { S.limit += 80; refreshUnitList(); bindList(); };
+    const ib = $('#installBtn'); if (ib) ib.onclick = async () => { S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; render(); };
+    const ix = $('#installX'); if (ix) ix.onclick = () => { store.set('installDismissed', true); render(); };
+    const ct = $('#copyTopic'); if (ct) ct.onclick = () => navigator.clipboard.writeText(S.data.push.topic).then(() => toast('Topic copied'));
+  }
+  function bindList() { app.querySelectorAll('#unitList [data-unit]').forEach(b => b.onclick = () => openUnit(b.dataset.unit)); }
+
+  function userMenu() {
+    const u = S.user || {};
+    const m = document.createElement('div'); m.className = 'menu';
+    m.innerHTML = `<div class="menu-panel">
+      <div class="menu-user"><div class="avatar" style="${u.picture ? `background-image:url('${h(u.picture)}')` : ''}"></div>
+        <div><b>${h(u.name || '')}</b><div style="color:var(--muted);font-size:13px">${h(u.email || '')}${u.isAdmin ? ' · admin' : ''}</div></div></div>
+      <div style="font-size:13px;color:var(--muted)">Data: ROMS Fleet Status · last sync ${h(S.data && S.data.lastSync || '—')}</div>
+      <button class="btn ghost" id="mClose">Close</button>
+      <button class="btn" style="background:#dc2626" id="mOut">Sign out</button></div>`;
+    document.body.appendChild(m);
+    m.onclick = e => { if (e.target === m) m.remove(); };
+    $('#mClose', m).onclick = () => m.remove();
+    $('#mOut', m).onclick = () => { m.remove(); signOut(); };
+  }
+
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installEvt = e; if (S.tab === 'overview' && S.session) { render.keepScroll = true; render(); } });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && S.session) loadAll(true); });
+  setInterval(() => { if (!document.hidden && S.session) loadAll(true); }, CFG.REFRESH_MS || 120000);
+  window.addEventListener('online', () => S.session && loadAll(true));
+
+  /* ---------------- boot ---------------- */
+  function boot() {
+    // Session or error handed back by the sign-in redirect page
+    const hash = location.hash.slice(1);
+    const hp = new URLSearchParams(hash);
+    if (hp.get('session')) {
+      S.session = hp.get('session'); store.set('session', S.session);
+      history.replaceState(null, '', location.pathname);
+    } else if (hp.get('error')) {
+      S.loginError = hp.get('error').replace(/^AUTH:\s*/, ''); history.replaceState(null, '', location.pathname);
+    } else if (['overview', 'units', 'alerts', 'notes'].indexOf(hash) >= 0) S.tab = hash;
+
+    if (!S.session) return renderLogin();
+    render();
+    loadAll(true);
+    if (hp.get('unit') && S.data) openUnit(hp.get('unit'));
+  }
+  if ('serviceWorker' in navigator && !window.ROMS_MOCK && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  boot();
+})();
