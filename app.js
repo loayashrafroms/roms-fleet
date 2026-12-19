@@ -29,8 +29,11 @@
     notes: null,
     tab: 'overview',
     f: { q: '', status: 'all', type: 'all', project: 'all' },
-    feedFilter: 'all',
+    feedFilter: 'me',
     feedSeen: store.get('feedSeen', 0),
+    inbox: store.get('inbox', []),
+    inboxSeen: store.get('inboxSeen', 0),
+    pushOn: false,
     limit: 80,
     loading: false,
     offline: false,
@@ -94,10 +97,12 @@
     if (S.loading) return;
     S.loading = true; setSpin(true);
     try {
-      const [snap, feed] = await Promise.all([api('snapshot'), api('feed', { limit: 200 })]);
-      S.data = snap.data; S.user = snap.user; S.feed = feed.data; S.offline = false;
+      const [snap, feed, inbox] = await Promise.all([api('snapshot'), api('feed', { limit: 200 }), api('inbox', { since: 0 })]);
+      S.data = snap.data; S.user = Object.assign({}, S.user || {}, snap.user); S.feed = feed.data; S.inbox = inbox.data.items; S.offline = false;
       if (!S.feedSeen && S.feed.length) { S.feedSeen = S.feed[0].ts; store.set('feedSeen', S.feedSeen); }
-      store.set('snapshot', S.data); store.set('feed', S.feed); store.set('user', S.user);
+      store.set('snapshot', S.data); store.set('feed', S.feed); store.set('user', S.user); store.set('inbox', S.inbox);
+      syncSwAuth();
+      checkPush();
       if (!silent) toast('Updated · sync ' + (S.data.lastSync || ''));
     } catch (e) {
       if (S.session) { S.offline = true; if (!silent) toast(navigator.onLine ? e.message : 'Offline — showing saved data'); }
@@ -108,10 +113,68 @@
   }
   function setSpin(on) { const b = $('#refreshBtn'); if (b) b.classList.toggle('spin', on); }
 
+  /* ---------------- push notifications ---------------- */
+  const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  async function syncSwAuth() {
+    try {
+      if (!('caches' in window)) return;
+      const c = await caches.open('roms-auth');
+      if (!S.session) { await c.delete('./__auth'); return; }
+      const old = await c.match('./__auth'); const prev = old ? await old.json() : {};
+      const seen = prev.session === S.session ? (prev.seen || 0) : Math.max(0, ...(S.inbox || []).map(i => i.id));
+      await c.put('./__auth', new Response(JSON.stringify({ api: CFG.API_URL, session: S.session, seen: seen }), { headers: { 'Content-Type': 'application/json' } }));
+    } catch (e) { /* storage blocked */ }
+  }
+  async function checkPush() {
+    try {
+      if (!pushSupported() || Notification.permission !== 'granted') { S.pushOn = false; return; }
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      const was = S.pushOn; S.pushOn = !!sub;
+      if (sub && !store.get('pushSent', '').includes(sub.endpoint.slice(-24))) { await api('subscribe', { sub: sub.toJSON() }); store.set('pushSent', sub.endpoint.slice(-24)); }
+      if (was !== S.pushOn && S.tab === 'notes') render();
+    } catch (e) { /* ignore */ }
+  }
+  function b64uToBytes(s) {
+    const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+    return Uint8Array.from(b, c => c.charCodeAt(0));
+  }
+  async function enablePush() {
+    if (!pushSupported()) {
+      return toast(isIOS && !isStandalone() ? 'First add ROMS Fleet to your Home Screen, then open it from the icon' : 'This browser can’t show notifications');
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') return toast('Notifications are blocked — allow them for ROMS Fleet in Settings');
+      const reg = await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(S.data.push.key) });
+      await api('subscribe', { sub: sub.toJSON() }); store.set('pushSent', sub.endpoint.slice(-24));
+      await syncSwAuth();
+      S.pushOn = true; toast('Notifications are on'); render();
+    } catch (e) { toast('Could not turn on notifications: ' + e.message); }
+  }
+  async function disablePush() {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) { await api('unsubscribe', { endpoint: sub.endpoint }); await sub.unsubscribe(); }
+      S.pushOn = false; store.del('pushSent'); toast('Notifications are off on this phone'); render();
+    } catch (e) { toast(e.message); }
+  }
+  const perms = () => (S.user && S.user.perms) || { canNote: 'none' };
+  function canNoteOn(u) {
+    const p = perms();
+    if (p.canNote === 'all') return true;
+    if (p.canNote === 'projects') return !!u && (S.user.projects || []).indexOf(u.projectBase) >= 0;
+    return false;
+  }
+
   /* ---------------- auth ---------------- */
   function signOutLocal(msg) {
-    S.session = null; S.user = null; S.data = null; S.feed = null;
-    ['session', 'user', 'snapshot', 'feed'].forEach(store.del);
+    S.session = null; S.user = null; S.data = null; S.feed = null; S.inbox = [];
+    ['session', 'user', 'snapshot', 'feed', 'inbox', 'pushSent'].forEach(store.del);
+    syncSwAuth();
     S.loginError = msg || '';
     renderLogin();
   }
@@ -162,7 +225,12 @@
       await loadAll(true);
     } catch (e) { S.loginError = e.message; renderLogin(); }
   }
-  function signOut() {
+  async function signOut() {
+    try {
+      const reg = pushSupported() && await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) { await api('unsubscribe', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); }
+    } catch (e) { /* ignore */ }
     api('logout').catch(() => {});
     if (window.google && google.accounts && google.accounts.id) google.accounts.id.disableAutoSelect();
     signOutLocal('');
@@ -170,8 +238,7 @@
 
   /* ---------------- shell ---------------- */
   function alertCount() {
-    if (!S.feed) return 0;
-    return S.feed.filter(e => e.ts > S.feedSeen && (e.toKey === 'garage' || e.toKey === 'rfr')).length;
+    return (S.inbox || []).filter(i => i.id > S.inboxSeen).length;
   }
   function openFollowUps() { return (S.data && S.data.openFollowUps) || 0; }
 
@@ -204,6 +271,7 @@
   function setTab(t) {
     S.tab = t;
     if (t === 'alerts' && S.feed && S.feed.length) { /* mark seen after showing */ setTimeout(() => { S.feedSeen = S.feed[0].ts; store.set('feedSeen', S.feedSeen); }, 1500); }
+    if (t === 'alerts' && S.inbox && S.inbox.length) markInboxSeen();
     history.replaceState(null, '', '#' + t);
     window.scrollTo(0, 0); render();
   }
@@ -221,7 +289,14 @@
       </div>
       <div class="live ${S.offline ? 'stale' : ''}"><i></i>${S.offline ? 'Offline · saved data' : 'Live'} · Last sync ${h(d.lastSync || '—')}</div>
       <h2>${h(d.dataAsOf || 'Fleet Status')}</h2>
+      ${u.role ? `<div class="role-line"><span class="role-tag">${h(u.role)}</span>${(u.projects || []).length ? `<span>${h(u.projects.join(' · '))}</span>` : ''}</div>` : ''}
     </header>`;
+  }
+  function markInboxSeen() {
+    S.inboxShownSeen = S.inboxSeen;
+    S.inboxSeen = Math.max(S.inboxSeen, ...(S.inbox || []).map(i => i.id));
+    store.set('inboxSeen', S.inboxSeen);
+    if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
   }
 
   /* ---------------- overview ---------------- */
@@ -363,8 +438,45 @@
   }
 
   /* ---------------- alerts ---------------- */
-  const FEED_FILTERS = [['all', 'All'], ['attn', 'Garage & RFR'], ['trip', 'Started trip'], ['idle', 'Went idle'], ['service', 'Service']];
+  const FEED_FILTERS = [['me', 'For me'], ['all', 'All changes'], ['attn', 'Garage & RFR'], ['trip', 'Started trip'], ['idle', 'Went idle'], ['service', 'Service']];
+  function viewInbox() {
+    const items = S.inbox || [];
+    const seen = S.inboxShownSeen == null ? S.inboxSeen : S.inboxShownSeen;
+    const groups = [];
+    items.forEach(e => { const k = dayLabel(e.ts || e.id); let g = groups[groups.length - 1]; if (!g || g.k !== k) groups.push(g = { k: k, items: [] }); g.items.push(e); });
+    return `<div class="sticky"><div class="page-title">Alerts <small>${items.length} for you</small></div>
+      <div class="chips">${FEED_FILTERS.map(([k, l]) => `<button class="chip ${S.feedFilter === k ? 'on' : ''}" data-ff="${k}">${l}</button>`).join('')}</div></div>
+      ${S.pushOn ? '' : `<div class="card push-card"><b>Get these as phone notifications</b>
+        <p>${pushSupported() ? 'Turn on notifications to be alerted when your trucks change status.' : (isIOS ? 'On iPhone, first add ROMS Fleet to your Home Screen (Share → Add to Home Screen), then open it from the icon.' : 'Open ROMS Fleet in Chrome and install it to turn on notifications.')}</p>
+        ${pushSupported() ? '<div class="row"><button class="btn green small" id="pushOnBtn">Turn on notifications</button></div>' : ''}</div>`}
+      ${groups.map(g => `<div class="day">${h(g.k)}</div><div class="card group">${g.items.map(e => `
+        <button class="ev ${e.id > seen ? 'new' : ''}" ${e.unit ? `data-unit="${h(e.unit)}"` : ''}>
+          <div class="ev-time">${hhmm(e.ts || e.id)}</div>
+          <div><div class="ev-title">${h(e.title)}</div>
+            ${e.from ? `<div class="ev-flow">${pill(statusKeyOf(e.from), statusOf(statusKeyOf(e.from)).short)}<span class="arrow">→</span>${pill(e.toKey, statusOf(e.toKey).short)}</div>` : ''}
+            <div class="ev-sub">${h(e.body)}</div></div>
+        </button>`).join('')}</div>`).join('') || `<div class="empty">Nothing for you yet.<br>${h(whatYouGet())}</div>`}
+      <div style="height:16px"></div>`;
+  }
+  function statusKeyOf(s) {
+    s = String(s || '');
+    if (/RFR/i.test(s) && /trip/i.test(s)) return 'rfr';
+    if (/garage|maint/i.test(s)) return 'garage';
+    if (/idle/i.test(s)) return 'idle';
+    if (/service/i.test(s)) return 'service';
+    if (/trip/i.test(s)) return 'trip';
+    return 'other';
+  }
+  function whatYouGet() {
+    const r = (S.user || {}).role;
+    const base = 'You get changes on trucks with a follow-up';
+    if (r === 'Supervisor') return base + ', plus every change on trucks in your projects.';
+    if (r === 'Operation') return base + ', plus trucks going Idle, or In Garage / RFR Open at الجراج.';
+    if (r === 'Manager' || r === 'Section Head' || r === 'Owner') return base + ', plus the trucks you choose to watch in Follow-ups.';
+    return base + '.';
+  }
   function viewAlerts() {
+    if (S.feedFilter === 'me') return viewInbox();
     const feed = (S.feed || []).filter(e => {
       if (S.feedFilter === 'all') return true;
       if (S.feedFilter === 'attn') return e.toKey === 'garage' || e.toKey === 'rfr';
@@ -372,13 +484,8 @@
     });
     const groups = [];
     feed.forEach(e => { const k = dayLabel(e.ts); let g = groups[groups.length - 1]; if (!g || g.k !== k) groups.push(g = { k: k, items: [] }); g.items.push(e); });
-    const p = S.data.push || {};
     return `<div class="sticky"><div class="page-title">Alerts <small>${feed.length} changes</small></div>
       <div class="chips">${FEED_FILTERS.map(([k, l]) => `<button class="chip ${S.feedFilter === k ? 'on' : ''}" data-ff="${k}">${l}</button>`).join('')}</div></div>
-      ${p.enabled ? `<div class="card push-card"><b>Get push alerts on this phone</b>
-        <p>Install the free <b>ntfy</b> app and subscribe to the ROMS topic. You'll be notified when a unit goes into the garage or opens an RFR.</p>
-        <div class="row"><a class="btn green small" href="${h(p.server.replace(/\/$/, '') + '/' + p.topic)}" target="_blank" rel="noopener">Open topic</a>
-        <button class="btn light small" id="copyTopic">Copy topic name</button></div></div>` : ''}
       ${groups.map(g => `<div class="day">${h(g.k)}</div><div class="card group">${g.items.map(e => `
         <button class="ev ${e.ts > S.feedSeen ? 'new' : ''}" data-unit="${h(e.unit)}">
           <div class="ev-time">${hhmm(e.ts)}</div>
@@ -407,12 +514,13 @@
     } catch (e) { const b = $('#notesBody'); if (b) b.innerHTML = `<div class="empty">${h(e.message)}</div>`; }
   }
   function noteHtml(n) {
-    const canDel = S.user && (S.user.isAdmin || (S.user.email || '').toLowerCase() === (n.authorEmail || '').toLowerCase());
+    const canDel = S.user && (perms().isOwner || (S.user.email || '').toLowerCase() === (n.authorEmail || '').toLowerCase());
+    const canClose = perms().canCloseFollowup;
     return `<div class="note ${n.done ? 'done' : ''}">
       <div class="note-top">
         <button class="note-unit link" data-unit="${h(n.unit)}">${h(n.unit)}</button>
         <div class="note-actions">
-          ${n.kind === 'followup' ? `<button class="check ${n.done ? 'on' : ''}" data-done="${h(n.id)}" data-val="${n.done ? 0 : 1}" aria-label="Mark done">${n.done ? ICON.check : ''}</button>` : '<span class="tag tnote">Note</span>'}
+          ${n.kind === 'followup' ? (canClose ? `<button class="check ${n.done ? 'on' : ''}" data-done="${h(n.id)}" data-val="${n.done ? 0 : 1}" aria-label="Mark done">${n.done ? ICON.check : ''}</button>` : `<span class="tag fu">${n.done ? 'Follow-up · done' : 'Follow-up'}</span>`) : '<span class="tag tnote">Note</span>'}
         </div>
       </div>
       <div class="note-text">${h(n.text)}</div>
@@ -428,12 +536,52 @@
     const c = $('#fuCount'); if (c) c.textContent = open.length + ' open';
     const b = $('#notesBody'); if (!b) return;
     b.className = '';
-    b.innerHTML = `<div class="section"><div class="section-h"><h3>Open follow-ups</h3></div>
-        ${open.length ? `<div class="card">${open.map(noteHtml).join('')}</div>` : '<div class="card empty">No open follow-ups. Add one from any unit.</div>'}</div>
+    const p = perms(), watch = (S.user && S.user.watch) || [];
+    const trucks = S.data.units.filter(u => u.type === 'Truck').map(u => u.unit);
+    b.innerHTML = `<div class="section"><div class="section-h"><h3>My notifications</h3></div>
+        <div class="card notif">
+          <div class="notif-row"><div><b>${S.pushOn ? 'On for this phone' : 'Off on this phone'}</b><span>${h(whatYouGet())}</span></div>
+            ${S.pushOn ? '<button class="btn ghost small" id="pushOffBtn">Turn off</button>' : (pushSupported() ? '<button class="btn small" id="pushOnBtn">Turn on</button>' : '')}</div>
+          ${S.pushOn ? '<button class="link" id="pushTestBtn">Send me a test notification</button>' : (!pushSupported() && isIOS ? '<span class="hint">On iPhone: add ROMS Fleet to your Home Screen first, then open it from the icon.</span>' : '')}
+        </div></div>
+      ${p.canWatch ? `<div class="section"><div class="section-h"><h3>Trucks I watch</h3><span class="link">${watch.length}</span></div>
+        <div class="card watch">
+          <div class="watch-add"><input id="watchInput" list="truckList" placeholder="Add a truck number…" autocomplete="off"><button class="btn small" id="watchAddBtn">Watch</button>
+            <datalist id="truckList">${trucks.map(t => `<option value="${h(t)}">`).join('')}</datalist></div>
+          <div class="watch-list">${watch.length ? watch.map(w => { const u = S.data.units.find(x => x.unit === w);
+            return `<span class="wchip s-${u ? u.statusKey : 'other'}"><button data-unit="${h(w)}">${h(w)}</button><button class="x" data-unwatch="${h(w)}" aria-label="Stop watching">×</button></span>`; }).join('')
+            : '<span class="hint">You’ll be notified about every status change on the trucks you add here.</span>'}</div>
+        </div></div>` : ''}
+      <div class="section"><div class="section-h"><h3>Open follow-ups</h3></div>
+        ${open.length ? `<div class="card">${open.map(noteHtml).join('')}</div>` : `<div class="card empty">No open follow-ups.${p.canFollowup ? ' Add one from any truck’s page.' : ''}</div>`}
+        <div class="hint" style="padding:8px 4px 0">Everyone is notified about status changes on trucks with a follow-up, until the follow-up is deleted.</div></div>
       <div class="section"><div class="section-h"><h3>Recent notes &amp; done</h3></div>
         ${rest.length ? `<div class="card">${rest.map(noteHtml).join('')}</div>` : '<div class="card empty">Nothing yet</div>'}</div>
       <div style="height:16px"></div>`;
     bindNotes(b);
+    const on = $('#pushOnBtn', b); if (on) on.onclick = enablePush;
+    const off = $('#pushOffBtn', b); if (off) off.onclick = disablePush;
+    const test = $('#pushTestBtn', b); if (test) test.onclick = () => api('testPush').then(() => toast('Test sent — check your notifications')).catch(e => toast(e.message));
+    const add = $('#watchAddBtn', b), inp = $('#watchInput', b);
+    if (add) {
+      const go = () => {
+        const v = inp.value.trim(); if (!v) return;
+        const u = S.data.units.find(x => x.unit.toLowerCase() === v.toLowerCase());
+        if (!u) return toast('No unit called ' + v);
+        setWatch(u.unit, true);
+      };
+      add.onclick = go; inp.onkeydown = e => { if (e.key === 'Enter') go(); };
+    }
+    b.querySelectorAll('[data-unwatch]').forEach(x => x.onclick = e => { e.stopPropagation(); setWatch(x.dataset.unwatch, false); });
+  }
+  async function setWatch(unit, on) {
+    try {
+      const j = await api('watch', { unit: unit, on: on });
+      S.user = Object.assign({}, S.user, j.user); store.set('user', S.user);
+      toast(on ? 'Watching ' + unit : 'Stopped watching ' + unit);
+      if (S.tab === 'notes') renderNotes();
+      const wb = $('#shWatch'); if (wb && sheet.dataset.unit === unit) wb.classList.toggle('on', on);
+    } catch (e) { toast(e.message); }
   }
   function bindNotes(root) {
     root.querySelectorAll('[data-done]').forEach(el => el.onclick = async e => {
@@ -491,7 +639,8 @@
     const pairedLink = u.paired && S.data.units.some(x => x.unit === u.paired) ? `<a href="#" data-open="${h(u.paired)}">${h(u.paired)} ›</a>` : h(u.paired);
     return `<div class="sh-head">
         <div class="sh-nav"><button class="icon-btn" id="shBack" aria-label="Back">${ICON.back}</button>
-          <button class="icon-btn" id="shShare" aria-label="Share">${ICON.share}</button></div>
+          <div class="sh-actions">${perms().canWatch ? `<button class="icon-btn watch-btn ${((S.user && S.user.watch) || []).indexOf(u.unit) >= 0 ? 'on' : ''}" id="shWatch" aria-label="Watch this truck">${ICON.alerts}</button>` : ''}
+          <button class="icon-btn" id="shShare" aria-label="Share">${ICON.share}</button></div></div>
         <div class="sh-title"><h2>${h(u.unit)}</h2><span>${h(u.type)}${u.paired ? ' · paired with ' + h(u.paired) : ''}</span></div>
         <div class="sh-status">${pill(u.statusKey, u.status)}<span class="since">for ${h(u.timeInStatus)}</span>${u.rest ? '<span class="tag rest">24H Rest</span>' : ''}</div>
       </div>
@@ -510,11 +659,12 @@
         ${field('Last change', h(u.lastLog), 'wide')}
       </div></div>
       <div class="section"><div class="section-h"><h3>Notes &amp; follow-ups</h3></div>
-        <div class="card"><div class="compose">
+        <div class="card">${canNoteOn(u) ? `<div class="compose">
           <textarea id="noteText" placeholder="Add a note about ${h(u.unit)}…" maxlength="1000"></textarea>
-          <div class="compose-row"><div class="seg" id="noteKind"><button data-k="note" class="on">Note</button><button data-k="followup">Follow-up</button></div>
+          <div class="compose-row">${perms().canFollowup ? '<div class="seg" id="noteKind"><button data-k="note" class="on">Note</button><button data-k="followup">Follow-up</button></div>' : '<span class="hint">Note</span>'}
           <button class="btn small" id="noteSave">Save</button></div>
-        </div><div id="uNotes"><div class="loading">Loading…</div></div></div>
+          ${perms().canFollowup ? '<span class="hint">A follow-up notifies everyone about every status change on this truck.</span>' : ''}
+        </div>` : (perms().canNote === 'projects' ? '<div class="hint pad">You can add notes to trucks in your projects only.</div>' : '')}<div id="uNotes"><div class="loading">Loading…</div></div></div>
       </div>
       <div class="section"><div class="section-h"><h3>Open RFRs</h3></div><div class="card" id="uRfr"><div class="loading">Loading…</div></div></div>
       <div class="section"><div class="section-h"><h3>Status history</h3></div><div class="card" id="uHist"><div class="loading">Loading…</div></div></div>
@@ -526,6 +676,8 @@
       if (history.state && history.state.unit) history.back();
       else { closeSheet(); history.replaceState(null, '', location.pathname + '#' + S.tab); }
     };
+    const wb = $('#shWatch');
+    if (wb) wb.onclick = () => setWatch(sheet.dataset.unit, !wb.classList.contains('on'));
     const share = $('#shShare');
     if (share) share.onclick = () => {
       const u = S.data.units.find(x => x.unit === sheet.dataset.unit); if (!u) return;
@@ -594,7 +746,8 @@
     const more = $('#moreBtn'); if (more) more.onclick = () => { S.limit += 80; refreshUnitList(); bindList(); };
     const ib = $('#installBtn'); if (ib) ib.onclick = async () => { S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; render(); };
     const ix = $('#installX'); if (ix) ix.onclick = () => { store.set('installDismissed', true); render(); };
-    const ct = $('#copyTopic'); if (ct) ct.onclick = () => navigator.clipboard.writeText(S.data.push.topic).then(() => toast('Topic copied'));
+    const po = $('main #pushOnBtn'); if (po) po.onclick = enablePush;
+    if (S.tab === 'alerts' && S.feedFilter === 'me') markInboxSeen();
   }
   function bindList() { app.querySelectorAll('#unitList [data-unit]').forEach(b => b.onclick = () => openUnit(b.dataset.unit)); }
 
@@ -604,13 +757,88 @@
     m.innerHTML = `<div class="menu-panel">
       <div class="menu-user"><div class="avatar" style="${u.picture ? `background-image:url('${h(u.picture)}')` : ''}"></div>
         <div><b>${h(u.name || '')}</b><div style="color:var(--muted);font-size:13px">${h(u.email || '')}${u.isAdmin ? ' · admin' : ''}</div></div></div>
+      <div class="menu-role"><span class="role-tag dark">${h(u.role || '')}</span>${(u.projects || []).length ? h(u.projects.join(' · ')) : ''}</div>
       <div style="font-size:13px;color:var(--muted)">Data: ROMS Fleet Status · last sync ${h(S.data && S.data.lastSync || '—')}</div>
+      ${perms().isOwner ? '<button class="btn" id="mUsers">Manage users</button>' : ''}
       <button class="btn ghost" id="mClose">Close</button>
       <button class="btn" style="background:#dc2626" id="mOut">Sign out</button></div>`;
     document.body.appendChild(m);
     m.onclick = e => { if (e.target === m) m.remove(); };
     $('#mClose', m).onclick = () => m.remove();
     $('#mOut', m).onclick = () => { m.remove(); signOut(); };
+    const mu = $('#mUsers', m); if (mu) mu.onclick = () => { m.remove(); openUsers(); };
+  }
+
+  /* ---------------- users (Owner) ---------------- */
+  const ROLE_HELP = {
+    'Manager': 'Notes and follow-ups · watches chosen trucks',
+    'Section Head': 'Notes · watches chosen trucks',
+    'Supervisor': 'Notes on own projects · notified about own projects',
+    'Operation': 'Notified about Idle trucks and trucks at الجراج',
+  };
+  let usersCache = [];
+  async function openUsers() {
+    sheet.dataset.unit = '';
+    sheet.innerHTML = `<div class="sh-head"><div class="sh-nav"><button class="icon-btn" id="uBack" aria-label="Back">${ICON.back}</button></div>
+      <div class="sh-title"><h2>Users</h2><span>Owner only</span></div></div>
+      <div class="sh-wrap"><div class="section"><button class="btn" id="uAdd" style="width:100%">+ Add user</button></div>
+      <div class="section"><div class="card" id="uList"><div class="loading">Loading users…</div></div></div>
+      <div style="height:calc(30px + var(--safe-b))"></div></div>`;
+    sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); sheet.scrollTop = 0;
+    document.body.style.overflow = 'hidden';
+    history.pushState({ unit: '__users' }, '', '#users');
+    $('#uBack').onclick = () => history.back();
+    $('#uAdd').onclick = () => editUser(null);
+    try { usersCache = (await api('users')).data; renderUsers(); }
+    catch (e) { $('#uList').innerHTML = `<div class="empty">${h(e.message)}</div>`; }
+  }
+  function renderUsers() {
+    const box = $('#uList'); if (!box) return;
+    const order = { Owner: 0, Manager: 1, 'Section Head': 2, Supervisor: 3, Operation: 4 };
+    const list = usersCache.slice().sort((a, b) => (order[a.role] - order[b.role]) || String(a.name).localeCompare(b.name));
+    box.innerHTML = list.map(u => `<button class="urow" data-edit="${h(u.email)}">
+        <div class="avatar sm">${h((u.name || u.email).split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase())}</div>
+        <div class="urow-main"><b>${h(u.name || u.email)}</b><span>${h(u.email)}</span>
+          ${u.projects && u.projects.length ? `<span>${h(u.projects.join(' · '))}</span>` : ''}</div>
+        <div class="urow-side"><span class="role-tag dark">${h(u.role)}</span><small>${u.devices ? u.devices + ' phone' + (u.devices > 1 ? 's' : '') : 'no phone'}</small></div>
+      </button>`).join('');
+    box.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => editUser(usersCache.find(u => u.email === b.dataset.edit)));
+  }
+  function editUser(u) {
+    const isNew = !u; u = u || { email: '', name: '', role: 'Operation', projects: [] };
+    const owner = u.role === 'Owner';
+    const projects = Array.from(new Set(S.data.units.map(x => x.projectBase).filter(Boolean))).sort();
+    const m = document.createElement('div'); m.className = 'menu';
+    m.innerHTML = `<div class="menu-panel uform">
+      <b style="font-size:18px">${isNew ? 'Add user' : 'Edit user'}</b>
+      <label>Company email<input id="fEmail" type="email" value="${h(u.email)}" ${isNew ? '' : 'disabled'} placeholder="name@relianceroms.com" autocomplete="off"></label>
+      <label>Name<input id="fName" value="${h(u.name || '')}" placeholder="Full name"></label>
+      ${owner ? '<div class="hint">The Owner has full access and can’t be changed.</div>' : `
+      <label>Role<select id="fRole">${['Manager', 'Section Head', 'Supervisor', 'Operation'].map(r => `<option ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+      <div class="hint" id="fRoleHelp"></div>
+      <div id="fProj" class="proj-pick">${projects.map(p => `<label class="pchk"><input type="checkbox" value="${h(p)}" ${(u.projects || []).indexOf(p) >= 0 ? 'checked' : ''}>${h(p)}</label>`).join('')}</div>`}
+      <button class="btn" id="fSave">${isNew ? 'Add user' : 'Save'}</button>
+      ${!isNew && !owner ? '<button class="btn" style="background:#dc2626" id="fDel">Remove user</button>' : ''}
+      <button class="btn ghost" id="fCancel">Cancel</button></div>`;
+    document.body.appendChild(m);
+    const role = $('#fRole', m), proj = $('#fProj', m), help = $('#fRoleHelp', m);
+    const sync = () => { if (!role) return; help.textContent = ROLE_HELP[role.value] || ''; proj.style.display = role.value === 'Supervisor' ? '' : 'none'; };
+    if (role) { role.onchange = sync; sync(); }
+    m.onclick = e => { if (e.target === m) m.remove(); };
+    $('#fCancel', m).onclick = () => m.remove();
+    $('#fSave', m).onclick = async () => {
+      const body = { email: $('#fEmail', m).value.trim(), name: $('#fName', m).value.trim(), role: role ? role.value : 'Owner',
+        projects: proj ? Array.from(proj.querySelectorAll('input:checked')).map(i => i.value) : [] };
+      if (body.role === 'Supervisor' && !body.projects.length) return toast('Pick at least one project for the Supervisor');
+      try { usersCache = (await api('saveUser', { user: body })).data; m.remove(); renderUsers(); toast(isNew ? 'User added' : 'Saved'); }
+      catch (e) { toast(e.message); }
+    };
+    const del = $('#fDel', m);
+    if (del) del.onclick = async () => {
+      if (!confirm('Remove ' + u.email + '? They will be signed out and lose access.')) return;
+      try { usersCache = (await api('removeUser', { email: u.email })).data; m.remove(); renderUsers(); toast('User removed'); }
+      catch (e) { toast(e.message); }
+    };
   }
 
   window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installEvt = e; if (S.tab === 'overview' && S.session) { render.keepScroll = true; render(); } });
