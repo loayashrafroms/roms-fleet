@@ -306,3 +306,5 @@ main { padding: 0 0 calc(84px + var(--safe-b)); }
   box-shadow: 0 0 0 1px var(--line); text-transform: none !important; letter-spacing: 0 !important; color: var(--ink) !important; font-size: 13px !important; }
 .pchk input { margin: 0; }
 .menu-role { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); }
+.pchip { padding: 8px 12px; border-radius: 999px; box-shadow: 0 0 0 1px var(--line); font-size: 13px; font-weight: 700; color: var(--ink); background: #fff; }
+.pchip.on { background: var(--navy); color: #fff; box-shadow: none; }

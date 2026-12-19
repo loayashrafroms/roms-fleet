@@ -472,7 +472,7 @@
     const base = 'You get changes on trucks with a follow-up';
     if (r === 'Supervisor') return base + ', plus every change on trucks in your projects.';
     if (r === 'Operation') return base + ', plus trucks going Idle, or In Garage / RFR Open at الجراج.';
-    if (r === 'Manager' || r === 'Section Head' || r === 'Owner') return base + ', plus the trucks you choose to watch in Follow-ups.';
+    if (r === 'Manager' || r === 'Section Head' || r === 'Owner') return base + ', plus the trucks and projects you choose to follow below.';
     return base + '.';
   }
   function viewAlerts() {
@@ -536,7 +536,8 @@
     const c = $('#fuCount'); if (c) c.textContent = open.length + ' open';
     const b = $('#notesBody'); if (!b) return;
     b.className = '';
-    const p = perms(), watch = (S.user && S.user.watch) || [];
+    const p = perms(), watch = (S.user && S.user.watch) || [], wproj = (S.user && S.user.watchProjects) || [];
+    const allProjects = Array.from(new Set(S.data.units.map(x => x.projectBase).filter(Boolean))).sort();
     const trucks = S.data.units.filter(u => u.type === 'Truck').map(u => u.unit);
     b.innerHTML = `<div class="section"><div class="section-h"><h3>My notifications</h3></div>
         <div class="card notif">
@@ -551,6 +552,10 @@
           <div class="watch-list">${watch.length ? watch.map(w => { const u = S.data.units.find(x => x.unit === w);
             return `<span class="wchip s-${u ? u.statusKey : 'other'}"><button data-unit="${h(w)}">${h(w)}</button><button class="x" data-unwatch="${h(w)}" aria-label="Stop watching">×</button></span>`; }).join('')
             : '<span class="hint">You’ll be notified about every status change on the trucks you add here.</span>'}</div>
+        </div></div>` : ''}
+      ${p.canWatch ? `<div class="section"><div class="section-h"><h3>Projects I follow</h3><span class="link">${wproj.length}</span></div>
+        <div class="card watch"><span class="hint">Tap a project to be notified about every status change on its trucks and trailers.</span>
+          <div class="watch-list">${allProjects.map(pr => `<button class="pchip ${wproj.indexOf(pr) >= 0 ? 'on' : ''}" data-wproj="${h(pr)}">${wproj.indexOf(pr) >= 0 ? '✓ ' : ''}${h(pr)}</button>`).join('')}</div>
         </div></div>` : ''}
       <div class="section"><div class="section-h"><h3>Open follow-ups</h3></div>
         ${open.length ? `<div class="card">${open.map(noteHtml).join('')}</div>` : `<div class="card empty">No open follow-ups.${p.canFollowup ? ' Add one from any truck’s page.' : ''}</div>`}
@@ -573,6 +578,15 @@
       add.onclick = go; inp.onkeydown = e => { if (e.key === 'Enter') go(); };
     }
     b.querySelectorAll('[data-unwatch]').forEach(x => x.onclick = e => { e.stopPropagation(); setWatch(x.dataset.unwatch, false); });
+    b.querySelectorAll('[data-wproj]').forEach(x => x.onclick = () => setWatchProject(x.dataset.wproj, !x.classList.contains('on')));
+  }
+  async function setWatchProject(project, on) {
+    try {
+      const j = await api('watchProject', { project: project, on: on });
+      S.user = Object.assign({}, S.user, j.user); store.set('user', S.user);
+      toast(on ? 'Following ' + project : 'Stopped following ' + project);
+      if (S.tab === 'notes') renderNotes();
+    } catch (e) { toast(e.message); }
   }
   async function setWatch(unit, on) {
     try {
