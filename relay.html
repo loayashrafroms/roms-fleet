@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>ROMS Fleet – GPS bookmark</title>
+<style>
+  body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0b1f3a; color: #0f172a; }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 28px 18px 40px; }
+  .card { background: #fff; border-radius: 18px; padding: 22px 22px 26px; box-shadow: 0 10px 30px #0004; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  .sub { color: #475569; margin: 0 0 18px; }
+  ol { padding-left: 20px; margin: 0 0 18px; } li { margin: 8px 0; }
+  .bm { display: inline-flex; align-items: center; gap: 8px; padding: 12px 18px; border-radius: 12px; background: #16a34a; color: #fff;
+        font-weight: 800; text-decoration: none; cursor: grab; box-shadow: 0 4px 14px #16a34a55; }
+  .bm:active { cursor: grabbing; }
+  .note { font-size: 13px; color: #64748b; margin-top: 16px; }
+  .err { background: #fef2f2; color: #991b1b; padding: 12px 14px; border-radius: 10px; }
+  code { background: #f1f5f9; padding: 2px 6px; border-radius: 6px; font-size: 13px; }
+  textarea { width: 100%; height: 70px; font: 12px monospace; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px; box-sizing: border-box; }
+  details { margin-top: 14px; } summary { cursor: pointer; color: #1d4ed8; font-weight: 600; }
+  img.logo { display: block; width: 170px; margin: 0 auto 18px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <img class="logo" src="logo-white.png" alt="Reliance">
+  <div class="card" id="card"></div>
+</div>
+<script>
+  const key = (location.hash.match(/k=([0-9a-f]{16,64})/i) || [])[1];
+  const card = document.getElementById('card');
+  if (!key) {
+    card.innerHTML = '<h1>ROMS Fleet GPS bookmark</h1><p class="err">This link is missing its key. Ask Loay for the full setup link.</p>';
+  } else {
+    const code = "javascript:(function(){window.ROMS_KEY='" + key + "';var s=document.createElement('script');s.src='https://loayashrafroms.github.io/roms-fleet/relay.js?v='+Date.now();document.body.appendChild(s);})();";
+    card.innerHTML = `
+      <h1>ROMS Fleet GPS bookmark</h1>
+      <p class="sub">Lets your ETIT tab send live truck locations to the ROMS Fleet app. Nothing to install.</p>
+      <ol>
+        <li>Show the bookmarks bar: press <code>Ctrl + Shift + B</code> (Chrome / Edge).</li>
+        <li><b>Drag this green button</b> onto the bookmarks bar:<br><br>
+          <a class="bm" id="bm" href="#">🛰️ ROMS GPS</a></li>
+        <li>Open the ETIT live map: <code>fms-gps.etit-eg.com/WebPages/Maps.aspx</code> (logged in).</li>
+        <li>Click <b>ROMS GPS</b> in the bookmarks bar. A small badge appears bottom-left: <i>“ROMS GPS relay ✓ 212 vehicles”</i>.</li>
+      </ol>
+      <p>Keep that ETIT tab open — the app stays live as long as it's open. Click the bookmark again after you reload or reopen the ETIT page.
+      If several people have it running, one sends and the others wait as backup.</p>
+      <details><summary>Can't drag it? Make the bookmark by hand</summary>
+        <p>Right-click the bookmarks bar → <b>Add page…</b>, name it <b>ROMS GPS</b>, and paste this as the URL:</p>
+        <textarea readonly id="code"></textarea>
+      </details>
+      <p class="note">Keep this page's link private — it contains the key that lets a browser send GPS to the app.</p>`;
+    const a = document.getElementById('bm');
+    a.setAttribute('href', code);
+    a.addEventListener('click', e => { e.preventDefault(); alert('Drag this button to your bookmarks bar, then click it while the ETIT map is open.'); });
+    document.getElementById('code').value = code;
+  }
+</script>
+</body>
+</html>

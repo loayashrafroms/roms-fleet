@@ -743,7 +743,7 @@
     if (!p) return '';
     const moving = p.speed > 3;
     return `${moving ? `<b class="gps-speed">${Math.round(p.speed)} km/h</b>` : `<b>${p.ign === 'on' ? 'Stopped · engine on' : 'Parked'}</b>`}
-      <span class="muted">Last signal ${h(to12(p.time))}${p.via ? ' · via ' + h(p.via) : ''}</span>`;
+      <span class="muted">Last signal ${h(to12(p.time))}${p.via ? ' · via ' + h(p.via) : ''}${p.seen && Date.now() - p.seen > 120000 ? ` · <span class="gps-stale">live feed paused since ${h(hhmm(p.seen))}</span>` : ''}</span>`;
   }
   function startGps(unit) {
     stopGps(); GPS.unit = unit; GPS.last = null;
