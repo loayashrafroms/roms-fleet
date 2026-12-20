@@ -28,7 +28,7 @@
     feed: store.get('feed', null),
     notes: null,
     tab: 'overview',
-    f: { q: '', status: 'all', type: 'all', project: 'all' },
+    f: { q: '', status: 'all', type: 'Truck', project: 'all' },
     feedFilter: 'me',
     feedSeen: store.get('feedSeen', 0),
     inbox: store.get('inbox', []),
@@ -44,6 +44,8 @@
   /* ---------------- utils ---------------- */
   const h = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const ICON = {
+    phone: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg>',
+    wa: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 18.2a8.2 8.2 0 0 1-4.2-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.3-.4.3-.4.7-1.4.1-.2 0-.3 0-.4l-.8-1.9c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.2 5.2 0 0 0 1.1 2.7 11.8 11.8 0 0 0 4.5 4c1.7.7 2.3.8 3.2.6.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.3-.2-.6-.3z"/></svg>',
     refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
     back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
@@ -410,7 +412,7 @@
   function unitCard(u) {
     const notes = (S.data.noteCounts || {})[u.unit];
     return `<button class="card unit s-${u.statusKey}" data-unit="${h(u.unit)}">
-      <div class="unit-id">${h(u.unit)}${u.paired ? `<small>+ ${h(u.paired)}</small>` : ''}</div>
+      <div class="unit-id">${h(u.unit)}</div>
       <div>${pill(u.statusKey, statusOf(u.statusKey).short)}</div>
       <div class="unit-line"><span class="ar">${h(u.driver || 'No driver')}</span></div>
       <div class="unit-line">
@@ -436,7 +438,7 @@
         ${STATUS.map(s => `<button class="chip s-${s.key} ${S.f.status === s.key ? 'on' : ''}" data-fs="${s.key}">${s.short} <em>${c[s.key] || 0}</em></button>`).join('')}
       </div>
       <div class="filters2">
-        <div class="seg">${['all', 'Truck', 'Trailer'].map(t => `<button data-ft="${t}" class="${S.f.type === t ? 'on' : ''}">${t === 'all' ? 'All' : t + 's'}</button>`).join('')}</div>
+        <div class="seg">${['Truck', 'Trailer'].map(t => `<button data-ft="${t}" class="${S.f.type === t ? 'on' : ''}">${t}s</button>`).join('')}</div>
         <select class="select" id="fp"><option value="all">All projects</option>${projects.map(p => `<option ${S.f.project === p ? 'selected' : ''} value="${h(p)}">${p === '—' ? 'No project' : h(p)}</option>`).join('')}</select>
       </div>
     </div>
@@ -718,6 +720,28 @@
   }
   window.addEventListener('popstate', () => { if (sheet.classList.contains('open')) closeSheet(); });
 
+  // Egyptian mobile 01xxxxxxxxx → 201xxxxxxxxx for WhatsApp
+  const waNumber = p => { const d = String(p).replace(/\D/g, ''); return d.indexOf('20') === 0 && d.length === 12 ? d : d.indexOf('0') === 0 ? '2' + d : d; };
+  function openPhone(p, unit) {
+    const u = S.data.units.find(x => x.unit === unit) || {};
+    const m = document.createElement('div'); m.className = 'menu';
+    m.innerHTML = `<div class="menu-panel">
+      <b style="font-size:20px;letter-spacing:.5px">${h(p)}</b>
+      ${u.driver ? `<span class="hint ar">${h(u.driver)}</span>` : ''}
+      <a class="btn" href="tel:${h(String(p).replace(/[^\d+]/g, ''))}">${ICON.phone} Call</a>
+      <a class="btn wa" href="https://wa.me/${waNumber(p)}" target="_blank" rel="noopener">${ICON.wa} WhatsApp</a>
+      <button class="btn ghost" id="phCopy">Copy number</button>
+      <button class="btn ghost" id="phCancel">Cancel</button></div>`;
+    m.onclick = e => { if (e.target === m) m.remove(); };
+    $('#phCancel', m).onclick = () => m.remove();
+    $('#phCopy', m).onclick = () => {
+      const done = () => { toast('Number copied'); m.remove(); };
+      if (navigator.clipboard) navigator.clipboard.writeText(p).then(done, () => { prompt('Copy the number', p); m.remove(); });
+      else { prompt('Copy the number', p); m.remove(); }
+    };
+    m.querySelectorAll('a').forEach(a => a.addEventListener('click', () => setTimeout(() => m.remove(), 300)));
+    document.body.appendChild(m);
+  }
   function field(label, val, cls) {
     return `<div class="field ${cls || ''}"><label>${h(label)}</label><div>${val || '<span style="color:#94a3b8">—</span>'}</div></div>`;
   }
@@ -736,6 +760,7 @@
         ${field('Project', h(u.projectBase))}
         ${field('Paired unit', pairedLink)}
         ${field('Driver', u.driver ? `<span class="ar">${h(u.driver)}</span>` : '', 'wide')}
+        ${field((u.phones || []).length > 1 ? 'Driver phones' : 'Driver phone', (u.phones || []).map(p => `<button class="phone" data-phone="${h(p)}">${ICON.phone}${h(p)}</button>`).join(''), 'wide')}
         <div class="field" id="fSup"><label>Supervisor</label><div>…</div></div>
         <div class="field" id="fHr"><label>HR code</label><div>…</div></div>
         ${field('Active WO', h(u.activeWo))}
@@ -775,6 +800,7 @@
       if (navigator.share) navigator.share({ text: text }).catch(() => {});
       else navigator.clipboard.writeText(text).then(() => toast('Copied'));
     };
+    sheet.querySelectorAll('[data-phone]').forEach(b => b.onclick = () => openPhone(b.dataset.phone, sheet.dataset.unit));
     sheet.querySelectorAll('[data-open]').forEach(a => a.onclick = e => { e.preventDefault(); history.replaceState(null, '', location.href); openUnit(a.dataset.open); });
     let kind = 'note';
     sheet.querySelectorAll('#noteKind button').forEach(b => b.onclick = () => {
@@ -828,8 +854,8 @@
     app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => setTab(b.dataset.tab));
     const rb = $('#refreshBtn'); if (rb) rb.onclick = () => loadAll(false);
     const ub = $('#userBtn'); if (ub) ub.onclick = userMenu;
-    app.querySelectorAll('[data-status]').forEach(b => b.onclick = () => { S.f = { q: '', status: b.dataset.status, type: 'all', project: 'all' }; S.limit = 80; setTab('units'); });
-    app.querySelectorAll('[data-project]').forEach(b => b.onclick = () => { S.f = { q: '', status: 'all', type: 'all', project: b.dataset.project }; S.limit = 80; setTab('units'); });
+    app.querySelectorAll('[data-status]').forEach(b => b.onclick = () => { S.f = { q: '', status: b.dataset.status, type: 'Truck', project: 'all' }; S.limit = 80; setTab('units'); });
+    app.querySelectorAll('[data-project]').forEach(b => b.onclick = () => { S.f = { q: '', status: 'all', type: 'Truck', project: b.dataset.project }; S.limit = 80; setTab('units'); });
     app.querySelectorAll('main [data-unit]').forEach(b => b.onclick = () => openUnit(b.dataset.unit));
     app.querySelectorAll('[data-fs]').forEach(b => b.onclick = () => { S.f.status = b.dataset.fs; S.limit = 80; render.keepScroll = false; render(); });
     app.querySelectorAll('[data-ft]').forEach(b => b.onclick = () => { S.f.type = b.dataset.ft; S.limit = 80; render(); });
