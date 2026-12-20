@@ -940,7 +940,8 @@
         <div>${h(r.currentStage)}${r.planningDecision ? ' · ' + h(r.planningDecision) : ''} · <span class="ar">${h(r.location)}</span></div>
         <div style="color:var(--muted)">Notified ${h(r.notificationDate)}${r.mwoCode ? ' · ' + h(r.mwoCode) : ''}</div>
       </div>`).join('') : '<div class="empty" style="padding:18px">No open or pending RFRs</div>';
-    const log = d.log || [];
+    const me = sheet.dataset.unit;
+    const log = (d.log || []).filter(e => e.unit === me);   // only this unit — the paired trailer/truck has its own page
     $('#uHist').innerHTML = log.length ? `<div class="tl">${log.map(e => `<div class="tl-item s-${e.toKey}"><span class="tl-dot"></span>
         <div class="tl-main"><b>${h(e.unit)}</b> ${h(e.change)}<div class="tl-time">${h(to12(e.time))}</div></div></div>`).join('')}</div>`
       : '<div class="empty" style="padding:18px">No recorded changes</div>';
