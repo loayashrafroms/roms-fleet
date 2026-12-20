@@ -489,6 +489,7 @@
     if (r === 'Supervisor') return base + ', plus every change on trucks in your projects.';
     if (r === 'Operation') return base + ', plus trucks going Idle, or In Garage / RFR Open at الجراج.';
     if (r === 'Manager' || r === 'Section Head' || r === 'Owner') return base + ', plus the trucks and projects you choose to follow below.';
+    if (r === 'VHO') return base + ', follow-ups assigned to you, plus the trucks you watch below.';
     return base + '.';
   }
   function viewAlerts() {
@@ -573,7 +574,7 @@
             return `<span class="wchip s-${u ? u.statusKey : 'other'}"><button data-wset="u:${h(w)}">${h(w)}${sum ? `<small>${h(sum)}</small>` : ''}</button><button class="x" data-unwatch="${h(w)}" aria-label="Stop watching">×</button></span>`; }).join('')
             : '<span class="hint">You’ll be notified about every status change on the trucks you add here.</span>'}</div>
         </div></div>` : ''}
-      ${p.canWatch ? `<div class="section"><div class="section-h"><h3>Projects I follow</h3><span class="link">${wproj.length}</span></div>
+      ${(p.canWatchProjects !== undefined ? p.canWatchProjects : p.canWatch) ? `<div class="section"><div class="section-h"><h3>Projects I follow</h3><span class="link">${wproj.length}</span></div>
         <div class="card watch"><span class="hint">Tap a project to follow it. You'll be notified about status changes on its trucks and trailers.</span>
           <div class="watch-list">${allProjects.map(pr => { const on = wproj.indexOf(pr) >= 0, sum = on ? typesSummary('p:' + pr) : '';
             return `<button class="pchip ${on ? 'on' : ''}" ${on ? `data-wset="p:${h(pr)}"` : `data-wproj="${h(pr)}"`}>${on ? '✓ ' : ''}${h(pr)}${sum ? `<small>${h(sum)}</small>` : ''}</button>`; }).join('')}</div>
@@ -1006,6 +1007,7 @@
     'Section Head': 'Notes · watches chosen trucks',
     'Supervisor': 'Notes on own projects · notified about own projects',
     'Operation': 'Notified about Idle trucks and trucks at الجراج',
+    'VHO': 'Notes · watches chosen trucks · no project notifications',
   };
   let usersCache = [];
   async function openUsers() {
@@ -1025,7 +1027,7 @@
   }
   function renderUsers() {
     const box = $('#uList'); if (!box) return;
-    const order = { Owner: 0, Manager: 1, 'Section Head': 2, Supervisor: 3, Operation: 4 };
+    const order = { Owner: 0, Manager: 1, 'Section Head': 2, Supervisor: 3, Operation: 4, VHO: 5 };
     const list = usersCache.slice().sort((a, b) => (order[a.role] - order[b.role]) || String(a.name).localeCompare(b.name));
     box.innerHTML = list.map(u => `<button class="urow" data-edit="${h(u.email)}">
         <div class="avatar sm">${h((u.name || u.email).split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase())}</div>
@@ -1045,7 +1047,7 @@
       <label>Company email<input id="fEmail" type="email" value="${h(u.email)}" ${isNew ? '' : 'disabled'} placeholder="name@relianceroms.com" autocomplete="off"></label>
       <label>Name<input id="fName" value="${h(u.name || '')}" placeholder="Full name"></label>
       ${owner ? '<div class="hint">The Owner has full access and can’t be changed.</div>' : `
-      <label>Role<select id="fRole">${['Manager', 'Section Head', 'Supervisor', 'Operation'].map(r => `<option ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+      <label>Role<select id="fRole">${['Manager', 'Section Head', 'Supervisor', 'Operation', 'VHO'].map(r => `<option ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
       <div class="hint" id="fRoleHelp"></div>
       <div id="fProj" class="proj-pick">${projects.map(p => `<label class="pchk"><input type="checkbox" value="${h(p)}" ${(u.projects || []).indexOf(p) >= 0 ? 'checked' : ''}>${h(p)}</label>`).join('')}</div>`}
       <button class="btn" id="fSave">${isNew ? 'Add user' : 'Save'}</button>
