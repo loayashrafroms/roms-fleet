@@ -28,7 +28,7 @@
   badge.textContent = 'ROMS GPS relay: starting…';
   document.body.appendChild(badge);
   const state = window.__romsRelay = { badge, stopped: false, timer: null };
-  badge.onclick = () => { if (!confirm('Stop sending GPS to the ROMS Fleet app?')) return; state.stopped = true; clearTimeout(state.timer); badge.remove(); delete window.__romsRelay; };
+  badge.onclick = () => { if (!confirm('Stop sending GPS to the ROMS Fleet app?')) return; state.stopped = true; clearTimeout(state.timer); if (state.stop) state.stop(); badge.remove(); delete window.__romsRelay; };
 
   function parse(txt) {
     const cols = String(txt || '').split('*').map(c => c.split(','));
@@ -45,6 +45,15 @@
     });
     return out;
   }
+
+  // Background tabs slow page timers to once a minute; a Web Worker's timer keeps the 5-second pace.
+  let worker = null;
+  try {
+    worker = new Worker(URL.createObjectURL(new Blob(['onmessage=e=>setTimeout(()=>postMessage(1),e.data)'], { type: 'text/javascript' })));
+    worker.onmessage = () => tick();
+  } catch (e) { worker = null; }
+  const later = ms => { if (worker) worker.postMessage(ms); else state.timer = setTimeout(tick, ms); };
+  state.stop = () => { if (worker) worker.terminate(); };
 
   let fails = 0;
   async function tick() {
@@ -63,7 +72,7 @@
       if (j.standby) {
         badge.style.background = '#334155';
         badge.textContent = 'ROMS GPS relay: standby (another laptop is sending) · ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-        state.timer = setTimeout(tick, 15000); return;
+        later(15000); return;
       }
       badge.style.background = '#0b1f3a';
       badge.textContent = 'ROMS GPS relay ✓ ' + j.saved + ' vehicles · ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
@@ -72,7 +81,7 @@
       badge.style.background = fails > 2 ? '#b91c1c' : '#b45309';
       badge.textContent = 'ROMS GPS relay: ' + e.message;
     }
-    state.timer = setTimeout(tick, fails > 5 ? 30000 : EVERY);
+    later(fails > 5 ? 30000 : EVERY);
   }
   tick();
 })();
