@@ -708,6 +708,7 @@
     document.body.style.overflow = 'hidden';
     if (location.hash !== '#unit=' + encodeURIComponent(id)) history.pushState({ unit: id }, '', '#unit=' + encodeURIComponent(id));
     bindSheet();
+    startGps(id);
     api('unit', { unit: id }).then(j => {
       if (sheet.dataset.unit !== id) return;
       unitDetail = j.data;
@@ -715,10 +716,110 @@
     }).catch(e => { const x = $('#uHist'); if (x) x.innerHTML = `<div class="empty">${h(e.message)}</div>`; });
   }
   function closeSheet() {
+    stopGps();
     sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); sheet.dataset.unit = '';
     document.body.style.overflow = '';
   }
   window.addEventListener('popstate', () => { if (sheet.classList.contains('open')) closeSheet(); });
+
+  /* ---------------- live GPS (ETIT) ---------------- */
+  const GPS = { unit: '', timer: null, last: null, mini: null, miniMk: null, full: null, fullMk: null, busy: false };
+  let leafletP = null;
+  function loadLeaflet() {
+    if (window.L) return Promise.resolve();
+    if (leafletP) return leafletP;
+    leafletP = new Promise((ok, bad) => {
+      const css = document.createElement('link'); css.rel = 'stylesheet';
+      css.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(css);
+      const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';
+      s.onload = () => ok(); s.onerror = () => { leafletP = null; bad(new Error('Map could not load')); }; document.head.appendChild(s);
+    });
+    return leafletP;
+  }
+  const TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  const truckIcon = p => L.divIcon({ className: 'gps-pin ' + (p.speed > 3 ? 'moving' : p.ign === 'on' ? 'on' : 'off'),
+    html: '<span></span>', iconSize: [22, 22], iconAnchor: [11, 11] });
+  function gpsText(p) {
+    if (!p) return '';
+    const moving = p.speed > 3;
+    return `${moving ? `<b class="gps-speed">${Math.round(p.speed)} km/h</b>` : `<b>${p.ign === 'on' ? 'Stopped · engine on' : 'Parked'}</b>`}
+      <span class="muted">Last signal ${h(to12(p.time))}${p.via ? ' · via ' + h(p.via) : ''}</span>`;
+  }
+  function startGps(unit) {
+    stopGps(); GPS.unit = unit; GPS.last = null;
+    const tick = async () => {
+      if (GPS.unit !== unit) return;
+      if (document.visibilityState !== 'hidden' && !GPS.busy) {
+        GPS.busy = true;
+        try {
+          const j = await api('gps', { units: [unit] });
+          if (GPS.unit !== unit) return;
+          const p = j.data && j.data.pos && j.data.pos[unit];
+          GPS.last = p || null; GPS.errors = (j.data && j.data.errors) || [];
+          drawGps();
+        } catch (e) { const i = $('#gpsInfo'); if (i && !GPS.last) i.innerHTML = `<span class="gps-dot off"></span><b>Live location</b><span class="muted">${h(e.message)}</span>`; }
+        finally { GPS.busy = false; }
+      }
+      GPS.timer = setTimeout(tick, 5000);
+    };
+    tick();
+    const card = $('#gpsCard'); if (card) card.onclick = () => openGpsFull();
+  }
+  function stopGps() {
+    clearTimeout(GPS.timer); GPS.timer = null; GPS.unit = '';
+    if (GPS.mini) { GPS.mini.remove(); GPS.mini = null; GPS.miniMk = null; }
+    closeGpsFull();
+  }
+  async function drawGps() {
+    const info = $('#gpsInfo'), box = $('#gpsMini'), p = GPS.last;
+    if (!p) {
+      if (box) box.innerHTML = '<div class="gps-wait">No GPS signal for this unit</div>';
+      if (info) info.innerHTML = `<span class="gps-dot off"></span><b>Live location</b><span class="muted">${GPS.errors && GPS.errors.length ? 'GPS service: ' + h(GPS.errors[0]) : 'Not found on ETIT'}</span>`;
+      return;
+    }
+    if (info) info.innerHTML = `<span class="gps-dot ${p.speed > 3 ? 'moving' : ''}"></span>${gpsText(p)}<span class="gps-open">Full map ›</span>`;
+    try { await loadLeaflet(); } catch (e) { if (box) box.innerHTML = `<div class="gps-wait">${h(e.message)}</div>`; return; }
+    if (!GPS.unit) return;
+    const ll = [p.lat, p.lon];
+    if (box && !GPS.mini) {
+      box.innerHTML = '';
+      GPS.mini = L.map(box, { zoomControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false, tap: false, attributionControl: false }).setView(ll, 14);
+      L.tileLayer(TILE, { maxZoom: 19 }).addTo(GPS.mini);
+      GPS.miniMk = L.marker(ll, { icon: truckIcon(p), interactive: false }).addTo(GPS.mini);
+    } else if (GPS.mini) { GPS.miniMk.setLatLng(ll).setIcon(truckIcon(p)); GPS.mini.panTo(ll, { animate: true }); }
+    if (GPS.full) {
+      GPS.fullMk.setLatLng(ll).setIcon(truckIcon(p));
+      if (GPS.follow) GPS.full.panTo(ll, { animate: true });
+      const fi = $('#gpsFullInfo'); if (fi) fi.innerHTML = gpsText(p);
+      const gm = $('#gpsGmaps'); if (gm) gm.href = `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}`;
+    }
+  }
+  async function openGpsFull() {
+    const p = GPS.last; if (!p || GPS.full) return;
+    const u = S.data.units.find(x => x.unit === GPS.unit) || {};
+    const w = document.createElement('div'); w.className = 'gps-full'; w.id = 'gpsFull';
+    w.innerHTML = `<div class="gps-top"><button class="icon-btn" id="gpsClose" aria-label="Close">${ICON.back}</button>
+        <div><b>${h(GPS.unit)}</b><span class="ar">${h(u.driver || '')}</span></div>
+        <button class="icon-btn" id="gpsCenter" aria-label="Center on truck">◎</button></div>
+      <div class="gps-map" id="gpsFullMap"></div>
+      <div class="gps-bottom"><div id="gpsFullInfo">${gpsText(p)}</div>
+        <a class="btn small" id="gpsGmaps" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}">Google Maps</a></div>`;
+    document.body.appendChild(w);
+    $('#gpsClose', w).onclick = closeGpsFull;
+    try { await loadLeaflet(); } catch (e) { $('#gpsFullMap', w).innerHTML = `<div class="gps-wait">${h(e.message)}</div>`; return; }
+    if (!document.body.contains(w)) return;
+    GPS.follow = true;
+    GPS.full = L.map('gpsFullMap', { zoomControl: true, attributionControl: true }).setView([p.lat, p.lon], 15);
+    L.tileLayer(TILE, { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(GPS.full);
+    GPS.fullMk = L.marker([p.lat, p.lon], { icon: truckIcon(p) }).addTo(GPS.full);
+    GPS.full.on('dragstart', () => { GPS.follow = false; });
+    $('#gpsClose', w).onclick = closeGpsFull;
+    $('#gpsCenter', w).onclick = () => { GPS.follow = true; if (GPS.last) GPS.full.setView([GPS.last.lat, GPS.last.lon], Math.max(GPS.full.getZoom(), 15)); };
+  }
+  function closeGpsFull() {
+    if (GPS.full) { GPS.full.remove(); GPS.full = null; GPS.fullMk = null; }
+    const w = $('#gpsFull'); if (w) w.remove();
+  }
 
   // Egyptian mobile 01xxxxxxxxx → 201xxxxxxxxx for WhatsApp
   const waNumber = p => { const d = String(p).replace(/\D/g, ''); return d.indexOf('20') === 0 && d.length === 12 ? d : d.indexOf('0') === 0 ? '2' + d : d; };
@@ -756,6 +857,10 @@
         <div class="sh-status">${pill(u.statusKey, u.status)}<span class="since">for ${h(u.timeInStatus)}</span>${u.rest ? '<span class="tag rest">24H Rest</span>' : ''}</div>
       </div>
       <div class="sh-wrap">
+      <div class="section"><button class="card gps" id="gpsCard" aria-label="Open live map">
+        <div class="gps-mini" id="gpsMini"><div class="gps-wait">Finding ${h(u.unit)}…</div></div>
+        <div class="gps-info" id="gpsInfo"><span class="gps-dot"></span><b>Live location</b><span class="muted">connecting…</span></div>
+      </button></div>
       <div class="section"><div class="card grid2">
         ${field('Project', h(u.projectBase))}
         ${field('Paired unit', pairedLink)}
