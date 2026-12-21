@@ -4,7 +4,9 @@
   const CFG = window.ROMS_CONFIG || {};
   const $ = (s, el) => (el || document).querySelector(s);
   const app = $('#app'), sheet = $('#sheet');
-  const APP_V = '16';   // keep in step with sw.js VERSION
+  const APP_V = '17';   // keep in step with sw.js VERSION
+  const I18N = window.ROMS_I18N || { ar: false, tr: x => x };
+  const LOC = I18N.ar ? 'ar-EG-u-nu-latn' : 'en-GB';
   const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   const buzz = ms => { try { if (navigator.vibrate) navigator.vibrate(ms || 8); } catch (e) { /* no haptics */ } };
 
@@ -36,7 +38,7 @@
     feedSeen: store.get('feedSeen', 0),
     inbox: store.get('inbox', []),
     inboxSeen: store.get('inboxSeen', 0),
-    pushOn: false,
+    pushOn: typeof Notification !== 'undefined' && Notification.permission === 'granted' && store.get('pushWanted', null) === true,
     limit: 80,
     loading: false,
     offline: false,
@@ -61,6 +63,7 @@
     admin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 3v6c0 5-3.4 9.4-8 11-4.6-1.6-8-6-8-11V5z"/><path d="M9 12l2 2 4-4"/></svg>',
     mega: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v2a1 1 0 0 0 1 1h3l5 4V6L7 10H4a1 1 0 0 0-1 1z"/><path d="M16 9a3 3 0 0 1 0 6"/><path d="M18.5 6.5a7 7 0 0 1 0 11"/></svg>',
     bolt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>',
+    settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.4"/><circle cx="8" cy="17" r="2.4"/></svg>',
     check: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>',
     share: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>',
   };
@@ -105,7 +108,7 @@
     const diff = Math.round((today - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
     if (diff === 0) return 'Today';
     if (diff === 1) return 'Yesterday';
-    return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+    return d.toLocaleDateString(LOC, { weekday: 'short', day: 'numeric', month: 'short' });
   }
   const t12 = (H, M) => { H = +H; return ((H % 12) || 12) + ':' + M + (H < 12 ? 'AM' : 'PM'); };
   const hhmm = ts => { const d = new Date(ts); return t12(d.getHours(), String(d.getMinutes()).padStart(2, '0')); };
@@ -182,7 +185,7 @@
     try {
       const keys = await caches.keys();
       await Promise.all(keys.filter(k => k !== 'roms-auth').map(k => caches.delete(k)));
-      await Promise.all(['./', 'index.html', 'app.js', 'styles.css', 'config.js', 'sw.js'].map(u => fetch(u, { cache: 'reload' }).catch(() => {})));
+      await Promise.all(['./', 'index.html', 'app.js', 'i18n.js', 'styles.css', 'config.js', 'sw.js'].map(u => fetch(u, { cache: 'reload' }).catch(() => {})));
       const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
       if (reg) await reg.update().catch(() => {});
     } catch (e) { /* reload anyway */ }
@@ -199,7 +202,7 @@
       if (!S.session) { await c.delete('./__auth'); return; }
       const old = await c.match('./__auth'); const prev = old ? await old.json() : {};
       const seen = prev.session === S.session ? (prev.seen || 0) : Math.max(0, ...(S.inbox || []).map(i => i.id));
-      await c.put('./__auth', new Response(JSON.stringify({ api: CFG.API_URL, session: S.session, seen: seen }), { headers: { 'Content-Type': 'application/json' } }));
+      await c.put('./__auth', new Response(JSON.stringify({ api: CFG.API_URL, session: S.session, seen: seen, lang: I18N.ar ? 'ar' : 'en' }), { headers: { 'Content-Type': 'application/json' } }));
     } catch (e) { /* storage blocked */ }
   }
   async function checkPush() {
@@ -210,13 +213,24 @@
       const was = S.pushOn; S.pushOn = !!sub; if (sub) store.set('pushWanted', true);
       // Re-confirm this phone's registration once per app launch, so it survives updates and server clean-ups
       if (sub && !checkPush.done) { checkPush.done = true; await api('subscribe', { sub: sub.toJSON() }); store.set('pushSent', sub.endpoint.slice(-24)); }
-      if (!sub && store.get('pushWanted', false) && S.data && S.data.push && !checkPush.retried) {
-        checkPush.retried = true;   // was on before but the phone lost it: quietly register again
-        const s2 = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(S.data.push.key) });
-        await api('subscribe', { sub: s2.toJSON() }); S.pushOn = true;
+      // On by default: only a manual "Turn off" keeps it off
+      if (!sub && store.get('pushWanted', null) !== false && S.data && S.data.push && !checkPush.retried) {
+        checkPush.retried = true;
+        const r2 = reg || await navigator.serviceWorker.ready;
+        const s2 = await r2.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(S.data.push.key) });
+        await api('subscribe', { sub: s2.toJSON() }); store.set('pushSent', s2.endpoint.slice(-24)); store.set('pushWanted', true); S.pushOn = true;
       }
-      if (was !== S.pushOn && S.tab === 'notes') render();
+      if (was !== S.pushOn && S.tab === 'settings') { render.keepScroll = true; render(); }
     } catch (e) { /* ignore */ }
+  }
+  // The phone must ask the person once, and only after a tap: ask on their first tap in the app
+  document.addEventListener('click', () => {
+    if (askPush.done || !S.session || !S.data || !pushSupported() || Notification.permission !== 'default' || store.get('pushWanted', null) === false || (isIOS && !isStandalone())) return;
+    askPush();
+  }, true);
+  async function askPush() {
+    askPush.done = true;
+    try { if (await Notification.requestPermission() === 'granted') { checkPush.retried = false; await syncSwAuth(); await checkPush(); if (S.pushOn) { toast('Notifications are on', true); render(); } } } catch (e) { /* asked again next time */ }
   }
   function b64uToBytes(s) {
     const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
@@ -234,7 +248,7 @@
       if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(S.data.push.key) });
       await api('subscribe', { sub: sub.toJSON() }); store.set('pushSent', sub.endpoint.slice(-24));
       await syncSwAuth();
-      S.pushOn = true; store.set('pushWanted', true); toast('Notifications are on'); render();
+      S.pushOn = true; store.set('pushWanted', true); toast('Notifications are on', true); settingsChanged();
     } catch (e) { toast('Could not turn on notifications: ' + e.message); }
   }
   async function disablePush() {
@@ -242,12 +256,12 @@
       const reg = await navigator.serviceWorker.getRegistration();
       const sub = reg && await reg.pushManager.getSubscription();
       if (sub) { await api('unsubscribe', { endpoint: sub.endpoint }); await sub.unsubscribe(); }
-      S.pushOn = false; store.del('pushSent'); store.set('pushWanted', false); toast('Notifications are off on this phone'); render();
+      S.pushOn = false; store.del('pushSent'); store.set('pushWanted', false); toast('Notifications are off on this phone'); settingsChanged();
     } catch (e) { toast(e.message); }
   }
   const perms = () => (S.user && S.user.perms) || { canNote: 'none' };
   const todayStr = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-  const fmtDue = d => { const p = String(d).split('-'); return p.length === 3 ? new Date(+p[0], +p[1] - 1, +p[2]).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : d; };
+  const fmtDue = d => { const p = String(d).split('-'); return p.length === 3 ? new Date(+p[0], +p[1] - 1, +p[2]).toLocaleDateString(LOC, { weekday: 'short', day: 'numeric', month: 'short' }) : d; };
   const TYPE_LABEL = { garage: 'Went to garage', rfr: 'RFR opened', idle: 'Went idle', trip: 'Back on trip', service: 'Service' };
   const typesFor = key => ((S.user && S.user.watchTypes) || {})[key] || Object.keys(TYPE_LABEL);
   const typesSummary = key => { const t = typesFor(key); return t.length === 5 ? '' : t.map(x => ({ garage: 'Garage', rfr: 'RFR', idle: 'Idle', trip: 'Trip', service: 'Service' })[x]).join(', '); };
@@ -276,7 +290,9 @@
       ${S.loginError ? `<div class="err">${h(S.loginError)}</div>` : ''}
       <div id="gbtn" class="gbtn"></div>
       <small>Sign in with your company Google account</small>
+      <button class="lang-btn no-tr" id="langBtn">${I18N.ar ? 'English' : 'العربية'}</button>
     </div>`;
+    $('#langBtn').onclick = () => switchLang(I18N.ar ? 'en' : 'ar');
     if (window.ROMS_MOCK) {
       $('#gbtn').innerHTML = '<button class="btn green" id="mockLogin">Sign in (demo)</button>';
       $('#mockLogin').onclick = () => onCredential({ credential: 'demo' });
@@ -333,9 +349,9 @@
   function render() {
     if (!S.session) return renderLogin();
     if (!S.data) { app.innerHTML = SPLASH; return; }
-    // Background refresh while the Owner is typing in Admin: don't wipe what they're writing
+    // Background refresh while someone is typing in Settings or Admin: don't wipe what they're writing
     const ae = document.activeElement;
-    if (!render.force && S.tab === 'admin' && ae && app.contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return;
+    if (!render.force && (S.tab === 'admin' || S.tab === 'settings') && ae && app.contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return;
     render.force = false;
     const owner = perms().isOwner;
     if (S.tab === 'admin' && !owner) S.tab = 'overview';
@@ -346,20 +362,23 @@
     else if (S.tab === 'units') body = viewUnits();
     else if (S.tab === 'alerts') body = viewAlerts();
     else if (S.tab === 'admin') body = viewAdmin();
+    else if (S.tab === 'settings') body = viewSettings();
     else body = viewNotesShell();
     const ac = alertCount(), fu = openFollowUps();
     app.innerHTML = `<main class="${anim ? 'enter' : ''}">${body}</main>
-      <nav class="tabbar ${owner ? 'five' : ''} ${anim ? 'anim' : ''}">
+      <nav class="tabbar ${owner ? 'six' : 'five'} ${anim ? 'anim' : ''}">
         ${tabBtn('overview', 'Overview', ICON.overview)}
         ${tabBtn('units', 'Units', ICON.units)}
         ${tabBtn('alerts', 'Alerts', ICON.alerts, ac)}
         ${tabBtn('notes', 'Follow-ups', ICON.notes, fu)}
+        ${tabBtn('settings', 'Settings', ICON.settings)}
         ${owner ? tabBtn('admin', 'Admin', ICON.admin) : ''}
       </nav>`;
     bind();
     if (anim) animateIn();
     if (S.tab === 'notes') loadNotes();
     if (S.tab === 'admin') loadAdmin();
+    if (S.tab === 'settings') bindSettings();
     if (render.keepScroll) window.scrollTo(0, y);
     render.keepScroll = false;
     if (navigator.setAppBadge) { ac ? navigator.setAppBadge(ac).catch(() => {}) : navigator.clearAppBadge().catch(() => {}); }
@@ -510,7 +529,7 @@
       (f.status === 'all' || u.statusKey === f.status) &&
       (f.type === 'all' || u.type === f.type) &&
       (f.project === 'all' || u.projectBase === f.project || (f.project === '—' && !u.projectBase)) &&
-      (!q || [u.unit, u.paired, u.driver, u.activeWo, u.project, u.latestOpenRfr, u.garageLocation].join(' ').toLowerCase().indexOf(q) >= 0));
+      (!q || [u.unit, u.paired, u.driver, u.activeWo, u.project, u.latestOpenRfr, u.garageLocation, (u.issues || []).join(' ')].join(' ').toLowerCase().indexOf(q) >= 0));
   }
   function unitCard(u) {
     const notes = (S.data.noteCounts || {})[u.unit];
@@ -525,6 +544,7 @@
         <span class="muted" style="margin-left:auto">${h(u.timeInStatus)}</span>
       </div>
       ${u.statusKey === 'garage' && u.garageLocation ? `<div class="unit-line"><span class="muted">${h(u.daysInGarage)} days in garage ·</span><span class="muted ar">${h(u.garageLocation)}</span></div>` : ''}
+      ${(u.issues || []).length && (u.statusKey === 'garage' || u.statusKey === 'rfr') ? `<div class="unit-line why"><span class="ar no-tr">${h(u.issues.slice(0, 2).join('، '))}</span>${u.issues.length > 2 ? `<em>+${u.issues.length - 2}</em>` : ''}</div>` : ''}
     </button>`;
   }
   function viewUnits() {
@@ -565,9 +585,6 @@
     items.forEach(e => { const k = dayLabel(e.ts || e.id); let g = groups[groups.length - 1]; if (!g || g.k !== k) groups.push(g = { k: k, items: [] }); g.items.push(e); });
     return `<div class="sticky"><div class="page-title">Alerts ${items.length ? '<button class="link" id="clearInbox">Clear all</button>' : '<small>0 for you</small>'}</div>
       <div class="chips">${FEED_FILTERS.map(([k, l]) => `<button class="chip ${S.feedFilter === k ? 'on' : ''}" data-ff="${k}">${l}</button>`).join('')}</div></div>
-      ${S.pushOn ? '' : `<div class="card push-card"><b>Get these as phone notifications</b>
-        <p>${pushSupported() ? 'Turn on notifications to be alerted when your trucks change status.' : (isIOS ? 'On iPhone, first add ROMS Fleet to your Home Screen (Share → Add to Home Screen), then open it from the icon.' : 'Open ROMS Fleet in Chrome and install it to turn on notifications.')}</p>
-        ${pushSupported() ? '<div class="row"><button class="btn green small" id="pushOnBtn">Turn on notifications</button></div>' : ''}</div>`}
       ${groups.map(g => `<div class="day">${h(g.k)}</div><div class="card group">${g.items.map(e => `
         <button class="ev ${e.id > seen ? 'new' : ''} ${e.kind === 'broadcast' ? 'bc' : ''}" ${e.unit ? `data-unit="${h(e.unit)}"` : ''}>
           <div class="ev-time">${hhmm(e.ts || e.id)}</div>
@@ -591,8 +608,8 @@
     const base = 'You get changes on trucks with a follow-up';
     if (r === 'Supervisor') return base + ', plus every change on trucks in your projects.';
     if (r === 'Operation') return base + ', plus trucks going Idle, or In Garage / RFR Open at الجراج.';
-    if (r === 'Manager' || r === 'Section Head' || r === 'Owner') return base + ', plus the trucks and projects you choose to follow below.';
-    if (r === 'VHO') return base + ', follow-ups assigned to you, plus the trucks you watch below.';
+    if (r === 'Manager' || r === 'Section Head' || r === 'Owner') return base + ', plus the trucks and projects you choose in Settings.';
+    if (r === 'VHO') return base + ', follow-ups assigned to you, plus the trucks you watch in Settings.';
     return base + '.';
   }
   function viewAlerts() {
@@ -659,10 +676,29 @@
     const c = $('#fuCount'); if (c) c.textContent = (open.length + mine.length) + ' open';
     const b = $('#notesBody'); if (!b) return;
     b.className = '';
+    const p = perms();
+    b.innerHTML = `${mine.length ? `<div class="section"><div class="section-h"><h3>Assigned to me</h3><span class="link">${mine.length}</span></div><div class="card">${mine.map(noteHtml).join('')}</div></div>` : ''}
+      <div class="section"><div class="section-h"><h3>Open follow-ups</h3></div>
+        ${open.length ? `<div class="card">${open.map(noteHtml).join('')}</div>` : `<div class="card empty">No open follow-ups.${p.canFollowup ? ' Add one from any truck’s page.' : ''}</div>`}
+        <div class="hint" style="padding:8px 4px 0">Everyone is notified about status changes on trucks with a follow-up, until the follow-up is deleted.</div></div>
+      <div class="section"><div class="section-h"><h3>Recent notes &amp; done</h3></div>
+        ${rest.length ? `<div class="card">${rest.map(noteHtml).join('')}</div>` : '<div class="card empty">Nothing yet</div>'}</div>
+      <div style="height:16px"></div>`;
+    bindNotes(b);
+  }
+  /* ---------------- settings (everyone) ---------------- */
+  function viewSettings() {
     const p = perms(), watch = (S.user && S.user.watch) || [], wproj = (S.user && S.user.watchProjects) || [];
     const allProjects = Array.from(new Set(S.data.units.map(x => x.projectBase).filter(Boolean))).sort();
     const trucks = S.data.units.filter(u => u.type === 'Truck').map(u => u.unit);
-    b.innerHTML = `<div class="section"><div class="section-h"><h3>My notifications</h3></div>
+    const u = S.user || {};
+    return `<div class="sticky"><div class="page-title">Settings</div></div>
+      <div class="section" style="padding-top:12px"><div class="card set-user">
+        <div class="avatar" style="${u.picture ? `background-image:url('${h(u.picture)}')` : ''}">${u.picture ? '' : h((u.name || u.email || '?').split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase())}</div>
+        <div><b>${h(u.name || '')}</b><span>${h(u.email || '')}</span><span class="role-tag dark">${h(u.role || '')}</span></div></div></div>
+      <div class="section"><div class="section-h"><h3>Language</h3></div>
+        <div class="lang-pick no-tr"><button data-lang="en" class="${I18N.ar ? '' : 'on'}">English</button><button data-lang="ar" class="${I18N.ar ? 'on' : ''}">العربية</button></div></div>
+      <div class="section"><div class="section-h"><h3>My notifications</h3></div>
         <div class="card notif">
           <div class="notif-row"><div><b>${S.pushOn ? 'On for this phone' : 'Off on this phone'}</b><span>${h(whatYouGet())}</span></div>
             ${S.pushOn ? '<button class="btn ghost small" id="pushOffBtn">Turn off</button>' : (pushSupported() ? '<button class="btn small" id="pushOnBtn">Turn on</button>' : '')}</div>
@@ -691,14 +727,27 @@
           <label class="ta-row"><span>Trucks</span><select id="taScope"><option value="all" ${r.scope !== 'mine' ? 'selected' : ''}>All trucks</option><option value="mine" ${r.scope === 'mine' ? 'selected' : ''}>Only my watched trucks & followed projects</option></select></label>
           <button class="btn small" id="taSave">Save time alerts</button>
         </div></div>`; })() : ''}
-      ${mine.length ? `<div class="section"><div class="section-h"><h3>Assigned to me</h3><span class="link">${mine.length}</span></div><div class="card">${mine.map(noteHtml).join('')}</div></div>` : ''}
-      <div class="section"><div class="section-h"><h3>Open follow-ups</h3></div>
-        ${open.length ? `<div class="card">${open.map(noteHtml).join('')}</div>` : `<div class="card empty">No open follow-ups.${p.canFollowup ? ' Add one from any truck’s page.' : ''}</div>`}
-        <div class="hint" style="padding:8px 4px 0">Everyone is notified about status changes on trucks with a follow-up, until the follow-up is deleted.</div></div>
-      <div class="section"><div class="section-h"><h3>Recent notes &amp; done</h3></div>
-        ${rest.length ? `<div class="card">${rest.map(noteHtml).join('')}</div>` : '<div class="card empty">Nothing yet</div>'}</div>
+      <div class="section"><div class="card set-about"><span>Version ${APP_V}</span><span>last sync ${h(to12(S.data && S.data.lastSync) || '—')}</span></div>
+        <button class="btn" style="background:#dc2626;width:100%;margin-top:12px" id="setOut">Sign out</button></div>
       <div style="height:16px"></div>`;
-    bindNotes(b);
+  }
+  // Changing language restarts the app, so nothing is left half in one language
+  async function switchLang(l) {
+    const o = document.createElement('div'); o.className = 'boot no-tr'; o.dir = l === 'ar' ? 'rtl' : 'ltr';
+    o.innerHTML = `<div class="splash"><img class="boot-logo" src="logo-white.png" alt="Reliance"><div class="boot-name">ROMS Fleet</div><div class="boot-bar"><i></i></div><div class="boot-sub">${l === 'ar' ? 'جاري إعادة تشغيل التطبيق بالعربية…' : 'Restarting in English…'}</div></div>`;
+    document.body.appendChild(o);
+    store.set('lang', l);
+    try {
+      const c = await caches.open('roms-auth'), r = await c.match('./__auth');   // notifications switch language too
+      if (r) await c.put('./__auth', new Response(JSON.stringify(Object.assign(await r.json(), { lang: l })), { headers: { 'Content-Type': 'application/json' } }));
+    } catch (e) { /* storage blocked */ }
+    setTimeout(() => { history.replaceState(null, '', location.pathname + location.search); location.reload(); }, 700);
+  }
+  function settingsChanged() { if (S.tab === 'settings') { render.force = true; render.keepScroll = true; render(); } }
+  function bindSettings() {
+    const b = $('main');
+    b.querySelectorAll('[data-lang]').forEach(x => x.onclick = () => { if ((x.dataset.lang === 'ar') !== I18N.ar) switchLang(x.dataset.lang); });
+    $('#setOut').onclick = () => { if (confirm('Sign out of ROMS Fleet on this phone?')) signOut(); };
     const on = $('#pushOnBtn', b); if (on) on.onclick = enablePush;
     const off = $('#pushOffBtn', b); if (off) off.onclick = disablePush;
     const test = $('#pushTestBtn', b); if (test) test.onclick = () => api('testPush').then(() => toast('Test sent — check your notifications')).catch(e => toast(e.message));
@@ -718,7 +767,7 @@
     const ta = $('#taSave', b);
     if (ta) ta.onclick = async () => {
       const rules = { idleHours: $('#taIdle', b).value, garageDays: $('#taGarage', b).value, rfrDays: $('#taRfr', b).value, scope: $('#taScope', b).value };
-      try { const j = await api('alertRules', { rules: rules }); S.user = Object.assign({}, S.user, j.user); store.set('user', S.user); toast('Time alerts saved'); renderNotes(); }
+      try { const j = await api('alertRules', { rules: rules }); S.user = Object.assign({}, S.user, j.user); store.set('user', S.user); toast('Time alerts saved'); settingsChanged(); }
       catch (e) { toast(e.message); }
     };
   }
@@ -741,7 +790,7 @@
       $('#wsCancel', m).onclick = () => m.remove();
       $('#wsSave', m).onclick = async () => {
         if (!sel.length) return toast('Pick at least one change');
-        try { const j = await api('watchTypes', { key: key, types: sel }); S.user = Object.assign({}, S.user, j.user); store.set('user', S.user); m.remove(); toast('Saved'); renderNotes(); }
+        try { const j = await api('watchTypes', { key: key, types: sel }); S.user = Object.assign({}, S.user, j.user); store.set('user', S.user); m.remove(); toast('Saved'); settingsChanged(); }
         catch (e) { toast(e.message); }
       };
       const op = $('#wsOpen', m); if (op) op.onclick = () => { m.remove(); openUnit(name); };
@@ -755,7 +804,7 @@
       const j = await api('watchProject', { project: project, on: on });
       S.user = Object.assign({}, S.user, j.user); store.set('user', S.user);
       toast(on ? 'Following ' + project : 'Stopped following ' + project);
-      if (S.tab === 'notes') renderNotes();
+      settingsChanged();
     } catch (e) { toast(e.message); }
   }
   async function loadPeople() {
@@ -772,7 +821,7 @@
       const j = await api('watch', { unit: unit, on: on });
       S.user = Object.assign({}, S.user, j.user); store.set('user', S.user);
       toast(on ? 'Watching ' + unit : 'Stopped watching ' + unit);
-      if (S.tab === 'notes') renderNotes();
+      settingsChanged();
       const wb = $('#shWatch'); if (wb && sheet.dataset.unit === unit) wb.classList.toggle('on', on);
     } catch (e) { toast(e.message); }
   }
@@ -969,7 +1018,7 @@
         ${field('Project', h(u.projectBase))}
         ${field('Paired unit', pairedLink)}
         ${field('Driver', u.driver ? `<span class="ar">${h(u.driver)}</span>` : '', 'wide')}
-        ${field((u.phones || []).length > 1 ? 'Driver phones' : 'Driver phone', (u.phones || []).map(p => `<button class="phone" data-phone="${h(p)}">${ICON.phone}${h(p)}</button>`).join(''), 'wide')}
+        ${field((u.phones || []).length > 1 ? 'Driver phones' : 'Driver phone', (u.phones || []).map(p => `<button class="phone" data-phone="${h(p)}">${ICON.phone}${h(p)}</button>`).join('') || (u.driver ? '<span class="miss">No phone number in WYZ</span>' : ''), 'wide')}
         <div class="field" id="fSup"><label>Supervisor</label><div>…</div></div>
         <div class="field" id="fHr"><label>HR code</label><div>…</div></div>
         ${field('Active WO', h(u.activeWo))}
@@ -1042,6 +1091,7 @@
     $('#uRfr').innerHTML = open.length ? open.map(r => `<div class="rfr">
         <div class="rfr-top"><span>RFR ${h(r.rfrCode)}</span><span>${pill(/open/i.test(r.status) ? 'garage' : 'rfr', r.status)}</span></div>
         <div>${h(r.currentStage)}${r.planningDecision ? ' · ' + h(r.planningDecision) : ''} · <span class="ar">${h(r.location)}</span></div>
+        ${(r.issues || []).length ? `<div class="faults"><b>What’s wrong</b><ol>${r.issues.map(i => `<li><span class="ar no-tr">${h(i.text)}</span>${i.asset ? `<em>${h(i.asset)}</em>` : ''}</li>`).join('')}</ol></div>` : '<div class="faults none">Faults not received yet</div>'}
         <div style="color:var(--muted)">Notified ${h(r.notificationDate)}${r.mwoCode ? ' · ' + h(r.mwoCode) : ''}</div>
       </div>`).join('') : '<div class="empty" style="padding:18px">No open or pending RFRs</div>';
     const me = sheet.dataset.unit;
@@ -1063,7 +1113,7 @@
   function bind() {
     app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => setTab(b.dataset.tab));
     const rb = $('#refreshBtn'); if (rb) rb.onclick = () => loadAll(false);
-    const ub = $('#userBtn'); if (ub) ub.onclick = userMenu;
+    const ub = $('#userBtn'); if (ub) ub.onclick = () => setTab('settings');
     app.querySelectorAll('[data-status]').forEach(b => b.onclick = () => { S.f = { q: '', status: b.dataset.status, type: 'Truck', project: 'all' }; S.limit = 80; setTab('units'); });
     app.querySelectorAll('[data-project]').forEach(b => b.onclick = () => { S.f = { q: '', status: 'all', type: 'Truck', project: b.dataset.project }; S.limit = 80; setTab('units'); });
     app.querySelectorAll('main [data-unit]').forEach(b => b.onclick = () => openUnit(b.dataset.unit));
@@ -1076,7 +1126,6 @@
     const more = $('#moreBtn'); if (more) more.onclick = () => { S.limit += 80; refreshUnitList(); bindList(); };
     const ib = $('#installBtn'); if (ib) ib.onclick = async () => { S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; render(); };
     const ix = $('#installX'); if (ix) ix.onclick = () => { store.set('installDismissed', true); render(); };
-    const po = $('main #pushOnBtn'); if (po) po.onclick = enablePush;
     const ci = $('#clearInbox');
     if (ci) ci.onclick = async () => {
       if (!confirm('Clear all your notifications?')) return;
@@ -1085,24 +1134,6 @@
     if (S.tab === 'alerts' && S.feedFilter === 'me') markInboxSeen();
   }
   function bindList() { app.querySelectorAll('#unitList [data-unit]').forEach(b => b.onclick = () => openUnit(b.dataset.unit)); }
-
-  function userMenu() {
-    const u = S.user || {};
-    const m = document.createElement('div'); m.className = 'menu';
-    m.innerHTML = `<div class="menu-panel">
-      <div class="menu-user"><div class="avatar" style="${u.picture ? `background-image:url('${h(u.picture)}')` : ''}"></div>
-        <div><b>${h(u.name || '')}</b><div style="color:var(--muted);font-size:13px">${h(u.email || '')}${u.isAdmin ? ' · admin' : ''}</div></div></div>
-      <div class="menu-role"><span class="role-tag dark">${h(u.role || '')}</span>${(u.projects || []).length ? h(u.projects.join(' · ')) : ''}</div>
-      <div style="font-size:13px;color:var(--muted)">Data: ROMS Fleet Status · last sync ${h(to12(S.data && S.data.lastSync) || '—')}</div>
-      ${perms().isOwner ? '<button class="btn" id="mUsers">Admin · users</button>' : ''}
-      <button class="btn ghost" id="mClose">Close</button>
-      <button class="btn" style="background:#dc2626" id="mOut">Sign out</button></div>`;
-    document.body.appendChild(m);
-    m.onclick = e => { if (e.target === m) m.remove(); };
-    $('#mClose', m).onclick = () => m.remove();
-    $('#mOut', m).onclick = () => { m.remove(); signOut(); };
-    const mu = $('#mUsers', m); if (mu) mu.onclick = () => { m.remove(); S.adm.sec = 'users'; setTab('admin'); };
-  }
 
   /* ---------------- users (Owner) ---------------- */
   const ROLE_HELP = {
@@ -1151,7 +1182,7 @@
       <label>Company email<input id="fEmail" type="email" value="${h(u.email)}" ${isNew ? '' : 'disabled'} placeholder="name@relianceroms.com" autocomplete="off"></label>
       <label>Name<input id="fName" value="${h(u.name || '')}" placeholder="Full name"></label>
       ${owner ? '<div class="hint">The Owner has full access and can’t be changed.</div>' : `
-      <label>Role<select id="fRole">${['Manager', 'Section Head', 'Supervisor', 'Operation', 'VHO'].map(r => `<option ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+      <label>Role<select id="fRole">${['Manager', 'Section Head', 'Supervisor', 'Operation', 'VHO'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
       <div class="hint" id="fRoleHelp"></div>
       <div id="fProj" class="proj-pick">${projects.map(p => `<label class="pchk"><input type="checkbox" value="${h(p)}" ${(u.projects || []).indexOf(p) >= 0 ? 'checked' : ''}>${h(p)}</label>`).join('')}</div>`}
       ${!isNew ? `<div class="uinfo"><span>Last seen <b>${h(ago(u.lastSeen))}</b></span><span>${h(u.device || 'Device unknown')}</span><span>Version <b>${h(u.version || 'old')}</b></span><span>${u.devices ? '🔔 Notifications on' : '🔕 Notifications off'}</span><span>${u.sessions || 0} signed-in phone${u.sessions === 1 ? '' : 's'}</span></div>` : ''}
@@ -1256,6 +1287,13 @@
   }
 
   // --- Users
+  const missingDrivers = () => S.data.units.filter(u => u.type === 'Truck' && u.driver && !(u.phones || []).length);
+  function missingHtml() {
+    const l = missingDrivers(); if (!l.length) return '';
+    return `<div class="section"><div class="section-h"><h3>Missing driver</h3><span class="miss-n">${l.length}</span></div><div class="card miss-card">
+      <div class="hint pad">Not in the WYZ drivers list, or no phone number there. Fix it in WYZ and it clears by itself.</div>
+      ${l.map(u => `<button class="miss-row" data-aunit="${h(u.unit)}"><b>${h(u.unit)}</b><span class="ar">${h(u.driver)}</span>${pill(u.statusKey, statusOf(u.statusKey).short)}</button>`).join('')}</div></div>`;
+  }
   function admUsers() {
     const list = S.adm.users;
     if (!list) return `<div class="section"><div class="card">${skel(6)}</div></div>`;
@@ -1273,6 +1311,7 @@
         <div class="stat"><b class="num">${notif}</b><span>Notifications on</span></div>
         <div class="stat ${old ? 'warn' : ''}"><b class="num">${old}</b><span>Old version</span></div>
       </div></div>
+      ${missingHtml()}
       <div class="section"><button class="btn" id="admAdd" style="width:100%">+ Add user</button></div>
       <div class="section"><div class="section-h"><h3>Everyone · last seen first</h3></div><div class="card">
       ${sorted.map((u, i) => `<button class="urow arow" data-uedit="${h(u.email)}" style="--d:${Math.min(i, 12) * 35}ms">
@@ -1329,7 +1368,7 @@
     const A = S.adm, r = $('#bcReach'), pt = $('#pvTitle'), pb = $('#pvBody'), c = $('#bcCount');
     if (r) r.innerHTML = bcReach();
     if (pt) pt.textContent = A.bc.title || ('Message from ' + ((S.user || {}).name || 'the Owner'));
-    if (pb) pb.textContent = A.bc.text || 'Your message shows here';
+    if (pb) pb.textContent = A.bc.text || I18N.tr('Your message shows here');
     if (c) c.textContent = A.bc.text.length + '/300';
     const send = $('#bcSend'); if (send) send.disabled = !A.bc.text.trim() || (A.bc.type !== 'all' && !A.bc.value);
   }
@@ -1337,8 +1376,8 @@
     const A = S.adm, t = A.bc;
     const projects = Array.from(new Set(S.data.units.map(x => x.projectBase).filter(Boolean))).sort();
     let pick = '';
-    if (t.type === 'role') pick = `<select id="bcVal"><option value="">Choose a role…</option>${ADM_ROLES.filter(r => r !== 'Owner').map(r => `<option ${t.value === r ? 'selected' : ''}>${r}</option>`).join('')}</select>`;
-    if (t.type === 'project') pick = `<select id="bcVal"><option value="">Choose a project…</option>${projects.map(p => `<option ${t.value === p ? 'selected' : ''}>${h(p)}</option>`).join('')}</select>`;
+    if (t.type === 'role') pick = `<select id="bcVal"><option value="">Choose a role…</option>${ADM_ROLES.filter(r => r !== 'Owner').map(r => `<option value="${r}" ${t.value === r ? 'selected' : ''}>${r}</option>`).join('')}</select>`;
+    if (t.type === 'project') pick = `<select id="bcVal"><option value="">Choose a project…</option>${projects.map(p => `<option value="${h(p)}" ${t.value === p ? 'selected' : ''}>${h(p)}</option>`).join('')}</select>`;
     if (t.type === 'user') pick = `<select id="bcVal"><option value="">Choose a person…</option>${(A.users || []).filter(u => u.email !== (S.user || {}).email).map(u => `<option value="${h(u.email)}" ${t.value === u.email ? 'selected' : ''}>${h(u.name || u.email)} · ${h(u.role)}</option>`).join('')}</select>`;
     const sent = (A.audit || []).filter(a => a.action === 'Broadcast sent').slice(0, 5);
     return `<div class="section"><div class="card bc-card">
@@ -1349,7 +1388,7 @@
         <textarea id="bcText" maxlength="300" rows="4" placeholder="Write your message…">${h(t.text)}</textarea>
         <div class="bc-meta"><span id="bcReach">${bcReach()}</span><span id="bcCount">${t.text.length}/300</span></div>
         <div class="bc-lbl">Preview</div>
-        <div class="notif-pv"><img src="icon-192.png" alt=""><div><div class="pv-app">ROMS Fleet · now</div><b id="pvTitle">${h(t.title || ('Message from ' + ((S.user || {}).name || 'the Owner')))}</b><div id="pvBody">${h(t.text || 'Your message shows here')}</div></div></div>
+        <div class="notif-pv"><img src="icon-192.png" alt=""><div><div class="pv-app">ROMS Fleet · now</div><b id="pvTitle">${h(t.title || ('Message from ' + ((S.user || {}).name || 'the Owner')))}</b><div id="pvBody">${h(t.text || I18N.tr('Your message shows here'))}</div></div></div>
         <button class="btn bc-send" id="bcSend" ${!t.text.trim() || (t.type !== 'all' && !t.value) ? 'disabled' : ''}>${ICON.mega}<span>Send now</span></button>
       </div></div>
       ${sent.length ? `<div class="section"><div class="section-h"><h3>Recently sent</h3></div><div class="card group">${sent.map(a => `<div class="aud t-admin"><div class="aud-ico">📣</div><div class="aud-main"><div class="aud-det" style="color:var(--ink)">${h(a.details)}</div></div><div class="aud-time">${h(to12(a.time))}</div></div>`).join('')}</div></div>` : ''}`;
@@ -1437,7 +1476,7 @@
       history.replaceState(null, '', location.pathname);
     } else if (hp.get('error')) {
       S.loginError = hp.get('error').replace(/^AUTH:\s*/, ''); history.replaceState(null, '', location.pathname);
-    } else if (['overview', 'units', 'alerts', 'notes', 'admin'].indexOf(hash) >= 0) S.tab = hash;
+    } else if (['overview', 'units', 'alerts', 'notes', 'settings', 'admin'].indexOf(hash) >= 0) S.tab = hash;
 
     if (!navigator.onLine) netBar('down');
     if (!S.session) { renderLogin(); return hideBoot(); }

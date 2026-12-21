@@ -1,7 +1,8 @@
 // Caches the app shell so ROMS Fleet opens instantly and offline.
 // Bump VERSION whenever you change any app file.
-const VERSION = 'roms-fleet-v16';
-const SHELL = ['./', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest',
+const VERSION = 'roms-fleet-v17';
+try { importScripts('i18n.js'); } catch (e) { /* notifications stay in English */ }
+const SHELL = ['./', './index.html', './styles.css', './app.js', './i18n.js', './config.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png', './logo-white.png'];
 
 self.addEventListener('install', e => {
@@ -10,7 +11,7 @@ self.addEventListener('install', e => {
 
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys()
-    .then(keys => Promise.all(keys.filter(k => k !== VERSION).map(k => caches.delete(k))))
+    .then(keys => Promise.all(keys.filter(k => k !== VERSION && k !== 'roms-auth').map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 
@@ -43,31 +44,55 @@ async function writeAuth(a) {
   await c.put('./__auth', new Response(JSON.stringify(a), { headers: { 'Content-Type': 'application/json' } }));
 }
 
-self.addEventListener('push', e => {
-  e.waitUntil((async () => {
-    let title = 'ROMS Fleet', body = 'New fleet updates — tap to view', unit = '';
-    try {
-      const a = await readAuth();
-      if (a && a.session) {
-        const res = await fetch(a.api, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ action: 'inbox', session: a.session, since: a.seen || 0 }) });
-        const j = await res.json();
-        const items = (j.ok && j.data && j.data.items) || [];
-        if (items.length) {
-          title = items.length === 1 ? items[0].title : 'ROMS Fleet · ' + items.length + ' updates';
-          body = items.slice(0, 4).map(i => items.length === 1 ? i.body : i.title).join('\n') + (items.length > 4 ? '\n+' + (items.length - 4) + ' more' : '');
-          unit = items.length === 1 ? items[0].unit : '';
-          a.seen = Math.max.apply(null, items.map(i => i.id));
-          await writeAuth(a);
-        }
-      }
-    } catch (err) { /* show the generic notification */ }
-    await self.registration.showNotification(title, {
-      body: body, icon: 'icon-192.png', badge: 'icon-192.png', tag: 'roms-' + Date.now(),
-      data: { url: unit ? './#unit=' + encodeURIComponent(unit) : './#alerts' },
-    });
-  })());
-});
+// One notification per truck. While it is still on the phone, later changes are added to it.
+// Notes, follow-ups and broadcast messages are always separate notifications.
+let queue = Promise.resolve();
+self.addEventListener('push', e => { queue = queue.then(onPush, onPush); e.waitUntil(queue); });
+
+const isTruckNews = i => !!i.unit && (!!(i.from && i.to) || i.kind === 'time');
+const clock = ts => { const d = new Date(ts), H = d.getHours(); return ((H % 12) || 12) + ':' + String(d.getMinutes()).padStart(2, '0') + (H < 12 ? 'AM' : 'PM'); };
+
+async function onPush() {
+  let a = null, items = [];
+  try {
+    a = await readAuth();
+    if (a && a.session) {
+      const res = await fetch(a.api, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'inbox', session: a.session, since: a.seen || 0 }) });
+      const j = await res.json();
+      items = ((j.ok && j.data && j.data.items) || []).slice().sort((x, y) => x.id - y.id);   // oldest first
+      if (items.length) { a.seen = items[items.length - 1].id; await writeAuth(a); }
+    }
+  } catch (err) { /* fall through to the generic notification */ }
+  const ar = !!(a && a.lang === 'ar' && self.ROMS_I18N), tr = s => ar ? self.ROMS_I18N.tr(s) : s;
+  const show = (title, o) => self.registration.showNotification(title, Object.assign({ icon: 'icon-192.png', badge: 'icon-192.png', dir: ar ? 'rtl' : 'auto', lang: ar ? 'ar' : 'en' }, o));
+
+  if (!items.length) {
+    // Already shown by an earlier push: phones require something on screen, so refresh the last one quietly
+    const old = (await self.registration.getNotifications()).pop();
+    if (old) return show(old.title, { body: old.body, tag: old.tag, data: old.data, silent: true });
+    return show('ROMS Fleet', { body: tr('New fleet updates — tap to view'), tag: 'generic', data: { url: './#alerts' } });
+  }
+
+  const trucks = new Map();
+  for (const i of items) {
+    if (isTruckNews(i)) { if (!trucks.has(i.unit)) trucks.set(i.unit, []); trucks.get(i.unit).push(i); continue; }
+    const own = i.kind === 'broadcast';   // the Owner's own words are never translated
+    await show(own ? i.title : tr(i.title), { body: own ? i.body : tr(i.body), tag: 'n-' + i.id, data: { url: i.unit ? './#unit=' + encodeURIComponent(i.unit) : './#alerts' } });
+  }
+  for (const [unit, list] of trucks) {
+    const tag = 'truck-' + unit;
+    const old = (await self.registration.getNotifications({ tag: tag }))[0];
+    let lines = (old && old.data && old.data.lines) || [];
+    list.forEach(i => lines.push(i.kind === 'time' ? i.title.replace(unit, '').trim() + ' · ' + clock(i.ts || i.id)
+      : String(i.body).split(' · ')[0] + ' · ' + clock(i.ts || i.id)));
+    lines = lines.slice(-8);
+    const last = list[list.length - 1], parts = String(last.body).split(' · ');
+    const detail = (last.kind === 'time' ? parts.slice(0, -1) : parts.slice(1, -1)).join(' · ');
+    await show(unit + (last.type ? ' · ' + tr(last.type) : ''), { body: lines.map(tr).concat(detail ? [tr(detail)] : []).join('\n'),
+      tag: tag, renotify: true, data: { url: './#unit=' + encodeURIComponent(unit), lines: lines } });
+  }
+}
 
 self.addEventListener('notificationclick', e => {
   e.notification.close();
