@@ -60,6 +60,27 @@
     const t = $('#toast'); t.textContent = msg; t.classList.add('show');
     clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2600);
   }
+  const SPLASH = '<div class="splash"><img class="boot-logo" src="logo-white.png" alt="Reliance"><div class="boot-name">ROMS Fleet</div><div class="boot-bar"><i></i></div><div class="boot-sub">Loading fleet…</div></div>';
+  // Loading screen shown when the app opens
+  const bootStart = Date.now();
+  function hideBoot() {
+    const b = document.getElementById('boot'); if (!b || hideBoot.done) return; hideBoot.done = true;
+    setTimeout(() => { b.classList.add('out'); setTimeout(() => b.remove(), 450); }, Math.max(0, 1300 - (Date.now() - bootStart)));
+  }
+  // Connection banner: stays while offline, says "Back online" when it returns
+  function netBar(state) {
+    let n = document.getElementById('net');
+    if (!n) { n = document.createElement('div'); n.id = 'net'; n.className = 'net'; document.body.appendChild(n); }
+    clearTimeout(netBar.t);
+    if (state === 'down') {
+      if (S.netDown) return; S.netDown = true;
+      n.className = 'net down show'; n.innerHTML = '<b>No internet connection</b><span>Showing saved data · will update when you\'re back online</span>';
+    } else if (S.netDown) {
+      S.netDown = false;
+      n.className = 'net up show'; n.innerHTML = '<b>Back online</b><span>Fleet data updated</span>';
+      netBar.t = setTimeout(() => n.classList.remove('show'), 3000);
+    }
+  }
   const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
   const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
@@ -108,9 +129,12 @@
       store.set('snapshot', S.data); store.set('feed', S.feed); store.set('user', S.user); store.set('inbox', S.inbox);
       syncSwAuth();
       checkPush();
+      if (S.netDown) netBar('up');
       if (!silent) toast('Updated · sync ' + to12(S.data.lastSync || ''));
     } catch (e) {
-      if (S.session) { S.offline = true; if (!silent) toast(navigator.onLine ? e.message : 'Offline — showing saved data'); }
+      const netErr = !navigator.onLine || e instanceof TypeError;
+      if (netErr) netBar('down');
+      if (S.session) { S.offline = true; if (!silent && !netErr) toast(e.message); }
     } finally {
       S.loading = false; setSpin(false);
       if (S.session) render();
@@ -237,7 +261,7 @@
       const j = await api('login', { idToken: resp.credential });
       S.session = j.session; S.user = j.user; S.loginError = '';
       store.set('session', S.session); store.set('user', S.user);
-      app.innerHTML = '<div class="splash"><div class="splash-mark">R</div><div>Loading fleet…</div></div>';
+      app.innerHTML = SPLASH;
       await loadAll(true);
     } catch (e) { S.loginError = e.message; renderLogin(); }
   }
@@ -260,7 +284,7 @@
 
   function render() {
     if (!S.session) return renderLogin();
-    if (!S.data) { app.innerHTML = '<div class="splash"><div class="splash-mark">R</div><div>Loading fleet…</div></div>'; return; }
+    if (!S.data) { app.innerHTML = SPLASH; return; }
     const y = window.scrollY;
     let body = '';
     if (S.tab === 'overview') body = viewOverview();
@@ -1077,7 +1101,10 @@
   window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installEvt = e; if (S.tab === 'overview' && S.session) { render.keepScroll = true; render(); } });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && S.session) loadAll(true); });
   setInterval(() => { if (!document.hidden && S.session) loadAll(true); }, CFG.REFRESH_MS || 120000);
-  window.addEventListener('online', () => S.session && loadAll(true));
+  window.addEventListener('online', () => { if (S.session) loadAll(true); else netBar('up'); });
+  window.addEventListener('offline', () => netBar('down'));
+  // While offline, check every 10 s so the banner clears as soon as the connection is really back
+  setInterval(() => { if (S.netDown && navigator.onLine) { if (S.session) loadAll(true); else netBar('up'); } }, 10000);
 
   /* ---------------- boot ---------------- */
   function boot() {
@@ -1091,11 +1118,25 @@
       S.loginError = hp.get('error').replace(/^AUTH:\s*/, ''); history.replaceState(null, '', location.pathname);
     } else if (['overview', 'units', 'alerts', 'notes'].indexOf(hash) >= 0) S.tab = hash;
 
-    if (!S.session) return renderLogin();
+    if (!navigator.onLine) netBar('down');
+    if (!S.session) { renderLogin(); return hideBoot(); }
     render();
-    loadAll(true);
+    setTimeout(hideBoot, 5000); // never keep the loading screen longer than this
+    loadAll(true).then(hideBoot);
     if (hp.get('unit') && S.data) openUnit(hp.get('unit'));
   }
-  if ('serviceWorker' in navigator && !window.ROMS_MOCK && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && !window.ROMS_MOCK && location.protocol === 'https:') {
+    // Pick up new versions straight away: check on open and every 30 min, reload once the new one takes over
+    let hadCtrl = !!navigator.serviceWorker.controller, reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadCtrl) { hadCtrl = true; return; }
+      if (reloading) return; reloading = true; location.reload();
+    });
+    navigator.serviceWorker.register('sw.js').then(reg => {
+      reg.update().catch(() => {});
+      setInterval(() => reg.update().catch(() => {}), 30 * 60000);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(() => {});
+  }
   boot();
 })();
