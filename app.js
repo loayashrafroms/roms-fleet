@@ -4,7 +4,7 @@
   const CFG = window.ROMS_CONFIG || {};
   const $ = (s, el) => (el || document).querySelector(s);
   const app = $('#app'), sheet = $('#sheet');
-  const APP_V = '15';   // keep in step with sw.js VERSION
+  const APP_V = '16';   // keep in step with sw.js VERSION
   const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   const buzz = ms => { try { if (navigator.vibrate) navigator.vibrate(ms || 8); } catch (e) { /* no haptics */ } };
 
@@ -148,8 +148,9 @@
     if (S.loading) return;
     S.loading = true; setSpin(true);
     try {
-      const [snap, feed, inbox] = await Promise.all([api('snapshot'), api('feed', { limit: 200 }), api('inbox', { since: 0 })]);
-      S.data = snap.data; S.user = Object.assign({}, S.user || {}, snap.user); S.feed = feed.data; S.inbox = inbox.data.items; S.offline = false;
+      // One request: fleet + alerts feed + your alerts, served from the server's ready-made copy
+      const b = await api('boot', { since: 0, feedLimit: 200 });
+      S.data = b.data; S.user = Object.assign({}, S.user || {}, b.user); S.feed = b.feed; S.inbox = b.inbox.items; S.offline = false;
       if (!S.feedSeen && S.feed.length) { S.feedSeen = S.feed[0].ts; store.set('feedSeen', S.feedSeen); }
       store.set('snapshot', S.data); store.set('feed', S.feed); store.set('user', S.user); store.set('inbox', S.inbox);
       if (checkForce(S.data.forceTs)) return;
