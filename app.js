@@ -4,6 +4,9 @@
   const CFG = window.ROMS_CONFIG || {};
   const $ = (s, el) => (el || document).querySelector(s);
   const app = $('#app'), sheet = $('#sheet');
+  const APP_V = '15';   // keep in step with sw.js VERSION
+  const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const buzz = ms => { try { if (navigator.vibrate) navigator.vibrate(ms || 8); } catch (e) { /* no haptics */ } };
 
   const STATUS = [
     { key: 'trip', label: 'On Trip', short: 'On Trip' },
@@ -39,6 +42,8 @@
     offline: false,
     loginError: '',
     installEvt: null,
+    anim: true,
+    adm: { sec: 'users', users: null, audit: null, af: 'all', aq: '', bc: { type: 'all', value: '', title: '', text: '' } },
   };
 
   /* ---------------- utils ---------------- */
@@ -53,11 +58,18 @@
     units: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M2 16V7a1 1 0 0 1 1-1h11v10"/><path d="M14 9h4l3 3.5V16h-7"/><circle cx="6.5" cy="17.5" r="2"/><circle cx="17.5" cy="17.5" r="2"/></svg>',
     alerts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
     notes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>',
+    admin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 3v6c0 5-3.4 9.4-8 11-4.6-1.6-8-6-8-11V5z"/><path d="M9 12l2 2 4-4"/></svg>',
+    mega: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v2a1 1 0 0 0 1 1h3l5 4V6L7 10H4a1 1 0 0 0-1 1z"/><path d="M16 9a3 3 0 0 1 0 6"/><path d="M18.5 6.5a7 7 0 0 1 0 11"/></svg>',
+    bolt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>',
     check: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>',
     share: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>',
   };
-  function toast(msg) {
-    const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  function toast(msg, ok) {
+    const t = $('#toast');
+    t.className = 'toast' + (ok ? ' ok' : '');
+    t.innerHTML = (ok ? '<svg class="tick" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' : '') + h(msg);
+    void t.offsetWidth; t.classList.add('show');
+    if (ok) buzz(12);
     clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2600);
   }
   const SPLASH = '<div class="splash"><img class="boot-logo" src="logo-white.png" alt="Reliance"><div class="boot-name">ROMS Fleet</div><div class="boot-bar"><i></i></div><div class="boot-sub">Loading fleet…</div></div>';
@@ -102,9 +114,22 @@
   const pill = (key, text) => `<span class="pill s-${key || 'other'}">${h(text)}</span>`;
   const statusOf = key => STATUS.find(s => s.key === key) || { short: 'Other', label: 'Other' };
 
+  function deviceName() {
+    const ua = navigator.userAgent;
+    return (isIOS ? 'iPhone' : /Android/i.test(ua) ? 'Android' : 'Computer') + (isStandalone() ? ' · app' : ' · browser');
+  }
+  const ago = ts => {
+    if (!ts) return 'never';
+    const m = Math.round((Date.now() - ts) / 60000);
+    if (m < 2) return 'just now';
+    if (m < 60) return m + ' min ago';
+    const hr = Math.round(m / 60); if (hr < 24) return hr + ' h ago';
+    const d = Math.round(hr / 24); return d === 1 ? 'yesterday' : d + ' days ago';
+  };
+
   /* ---------------- API ---------------- */
   async function api(action, body) {
-    body = Object.assign({ action: action, session: S.session }, body || {});
+    body = Object.assign({ action: action, session: S.session, v: APP_V, dev: deviceName() }, body || {});
     let j;
     if (window.ROMS_MOCK) j = await window.ROMS_MOCK(action, body);
     else {
@@ -127,6 +152,7 @@
       S.data = snap.data; S.user = Object.assign({}, S.user || {}, snap.user); S.feed = feed.data; S.inbox = inbox.data.items; S.offline = false;
       if (!S.feedSeen && S.feed.length) { S.feedSeen = S.feed[0].ts; store.set('feedSeen', S.feedSeen); }
       store.set('snapshot', S.data); store.set('feed', S.feed); store.set('user', S.user); store.set('inbox', S.inbox);
+      if (checkForce(S.data.forceTs)) return;
       syncSwAuth();
       checkPush();
       if (S.netDown) netBar('up');
@@ -139,6 +165,27 @@
       S.loading = false; setSpin(false);
       if (S.session) render();
     }
+  }
+  // Owner pressed "Force update": drop the saved app files and reload the newest version
+  function checkForce(ts) {
+    ts = Number(ts) || 0;
+    const mine = store.get('forceTs', null);
+    if (mine === null || window.ROMS_MOCK) { store.set('forceTs', ts); return false; }
+    if (ts <= mine) return false;
+    store.set('forceTs', ts); forceReload(); return true;
+  }
+  async function forceReload() {
+    const o = document.createElement('div'); o.className = 'boot';
+    o.innerHTML = '<div class="splash"><img class="boot-logo" src="logo-white.png" alt="Reliance"><div class="boot-name">Updating ROMS Fleet</div><div class="boot-bar"><i></i></div><div class="boot-sub">Getting the newest version…</div></div>';
+    document.body.appendChild(o);
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter(k => k !== 'roms-auth').map(k => caches.delete(k)));
+      await Promise.all(['./', 'index.html', 'app.js', 'styles.css', 'config.js', 'sw.js'].map(u => fetch(u, { cache: 'reload' }).catch(() => {})));
+      const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+      if (reg) await reg.update().catch(() => {});
+    } catch (e) { /* reload anyway */ }
+    setTimeout(() => location.reload(), 600);
   }
   function setSpin(on) { const b = $('#refreshBtn'); if (b) b.classList.toggle('spin', on); }
 
@@ -285,22 +332,33 @@
   function render() {
     if (!S.session) return renderLogin();
     if (!S.data) { app.innerHTML = SPLASH; return; }
+    // Background refresh while the Owner is typing in Admin: don't wipe what they're writing
+    const ae = document.activeElement;
+    if (!render.force && S.tab === 'admin' && ae && app.contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return;
+    render.force = false;
+    const owner = perms().isOwner;
+    if (S.tab === 'admin' && !owner) S.tab = 'overview';
+    const anim = S.anim && !reduced; S.anim = false;
     const y = window.scrollY;
     let body = '';
     if (S.tab === 'overview') body = viewOverview();
     else if (S.tab === 'units') body = viewUnits();
     else if (S.tab === 'alerts') body = viewAlerts();
+    else if (S.tab === 'admin') body = viewAdmin();
     else body = viewNotesShell();
     const ac = alertCount(), fu = openFollowUps();
-    app.innerHTML = `<main>${body}</main>
-      <nav class="tabbar">
+    app.innerHTML = `<main class="${anim ? 'enter' : ''}">${body}</main>
+      <nav class="tabbar ${owner ? 'five' : ''} ${anim ? 'anim' : ''}">
         ${tabBtn('overview', 'Overview', ICON.overview)}
         ${tabBtn('units', 'Units', ICON.units)}
         ${tabBtn('alerts', 'Alerts', ICON.alerts, ac)}
         ${tabBtn('notes', 'Follow-ups', ICON.notes, fu)}
+        ${owner ? tabBtn('admin', 'Admin', ICON.admin) : ''}
       </nav>`;
     bind();
+    if (anim) animateIn();
     if (S.tab === 'notes') loadNotes();
+    if (S.tab === 'admin') loadAdmin();
     if (render.keepScroll) window.scrollTo(0, y);
     render.keepScroll = false;
     if (navigator.setAppBadge) { ac ? navigator.setAppBadge(ac).catch(() => {}) : navigator.clearAppBadge().catch(() => {}); }
@@ -309,6 +367,8 @@
     return `<button data-tab="${id}" class="${S.tab === id ? 'on' : ''}">${icon}<span>${label}</span>${badge ? `<span class="badge">${badge > 99 ? '99+' : badge}</span>` : ''}</button>`;
   }
   function setTab(t) {
+    if (S.tab !== t) { S.anim = true; buzz(6); }
+    if (t === 'admin') { S.adm.users = null; S.adm.audit = null; }
     S.tab = t;
     if (t === 'alerts' && S.feed && S.feed.length) { /* mark seen after showing */ setTimeout(() => { S.feedSeen = S.feed[0].ts; store.set('feedSeen', S.feedSeen); }, 1500); }
     if (t === 'alerts' && S.inbox && S.inbox.length) markInboxSeen();
@@ -328,9 +388,27 @@
         </div>
       </div>
       ${S.offline ? '<div class="live stale"><i></i>Offline · saved data</div>' : ''}
+      <div class="greet">${greeting()}${u.name ? ', ' + h(String(u.name).split(/\s+/)[0]) : ''}</div>
       <h2>${h(d.dataAsOf || 'Fleet Status')}</h2>
       ${u.role ? `<div class="role-line"><span class="role-tag">${h(u.role)}</span>${(u.projects || []).length ? `<span>${h(u.projects.join(' · '))}</span>` : ''}</div>` : ''}
     </header>`;
+  }
+  function greeting() {
+    const hr = new Date().getHours();
+    return hr < 5 ? 'Working late' : hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+  }
+  // Entrance animation: numbers count up and the availability ring fills
+  function animateIn() {
+    if (S.tab !== 'overview') return;
+    app.querySelectorAll('.t-val.num, .ring-c b, .mix-row b.num, .metric b.num').forEach(el => {
+      const m = el.textContent.match(/^(\D*)(\d+(?:\.\d+)?)(.*)$/); if (!m) return;
+      const target = parseFloat(m[2]), dec = (m[2].split('.')[1] || '').length, t0 = performance.now(), dur = 950;
+      const step = t => { const p = Math.min((t - t0) / dur, 1), e = 1 - Math.pow(1 - p, 3); el.textContent = m[1] + (target * e).toFixed(dec) + m[3]; if (p < 1) requestAnimationFrame(step); };
+      el.textContent = m[1] + (0).toFixed(dec) + m[3]; requestAnimationFrame(step);
+    });
+    const arc = $('#ringArc');
+    if (arc) { const full = arc.getAttribute('stroke-dasharray'), c = full.split(' ')[1]; arc.style.transition = 'none'; arc.setAttribute('stroke-dasharray', '0 ' + c);
+      requestAnimationFrame(() => requestAnimationFrame(() => { arc.style.transition = 'stroke-dasharray 1.1s cubic-bezier(.2,.8,.2,1)'; arc.setAttribute('stroke-dasharray', full); })); }
   }
   function markInboxSeen() {
     S.inboxShownSeen = S.inboxSeen;
@@ -385,7 +463,7 @@
       <div class="card overview-card">
         <div class="ring">
           <svg viewBox="0 0 112 112"><circle cx="56" cy="56" r="${R}" fill="none" stroke="#e2e8f0" stroke-width="12"/>
-          <circle cx="56" cy="56" r="${R}" fill="none" stroke="#2563eb" stroke-width="12" stroke-linecap="round"
+          <circle id="ringArc" cx="56" cy="56" r="${R}" fill="none" stroke="#2563eb" stroke-width="12" stroke-linecap="round"
             stroke-dasharray="${(C * availPct / 100).toFixed(1)} ${C.toFixed(1)}"/></svg>
           <div class="ring-c"><div><b class="num">${h(avail ? avail.value : '—')}</b><span>Availability</span></div></div>
         </div>
@@ -490,9 +568,9 @@
         <p>${pushSupported() ? 'Turn on notifications to be alerted when your trucks change status.' : (isIOS ? 'On iPhone, first add ROMS Fleet to your Home Screen (Share → Add to Home Screen), then open it from the icon.' : 'Open ROMS Fleet in Chrome and install it to turn on notifications.')}</p>
         ${pushSupported() ? '<div class="row"><button class="btn green small" id="pushOnBtn">Turn on notifications</button></div>' : ''}</div>`}
       ${groups.map(g => `<div class="day">${h(g.k)}</div><div class="card group">${g.items.map(e => `
-        <button class="ev ${e.id > seen ? 'new' : ''}" ${e.unit ? `data-unit="${h(e.unit)}"` : ''}>
+        <button class="ev ${e.id > seen ? 'new' : ''} ${e.kind === 'broadcast' ? 'bc' : ''}" ${e.unit ? `data-unit="${h(e.unit)}"` : ''}>
           <div class="ev-time">${hhmm(e.ts || e.id)}</div>
-          <div><div class="ev-title">${h(e.title)}</div>
+          <div><div class="ev-title">${e.kind === 'broadcast' ? `<span class="bc-ico">${ICON.mega}</span>` : ''}${h(e.title)}</div>
             ${e.from ? `<div class="ev-flow">${pill(statusKeyOf(e.from), statusOf(statusKeyOf(e.from)).short)}<span class="arrow">→</span>${pill(e.toKey, statusOf(e.toKey).short)}</div>` : ''}
             <div class="ev-sub">${h(e.body)}</div></div>
         </button>`).join('')}</div>`).join('') || `<div class="empty">Nothing for you yet.<br>${h(whatYouGet())}</div>`}
@@ -1015,14 +1093,14 @@
         <div><b>${h(u.name || '')}</b><div style="color:var(--muted);font-size:13px">${h(u.email || '')}${u.isAdmin ? ' · admin' : ''}</div></div></div>
       <div class="menu-role"><span class="role-tag dark">${h(u.role || '')}</span>${(u.projects || []).length ? h(u.projects.join(' · ')) : ''}</div>
       <div style="font-size:13px;color:var(--muted)">Data: ROMS Fleet Status · last sync ${h(to12(S.data && S.data.lastSync) || '—')}</div>
-      ${perms().isOwner ? '<button class="btn" id="mUsers">Manage users</button>' : ''}
+      ${perms().isOwner ? '<button class="btn" id="mUsers">Admin · users</button>' : ''}
       <button class="btn ghost" id="mClose">Close</button>
       <button class="btn" style="background:#dc2626" id="mOut">Sign out</button></div>`;
     document.body.appendChild(m);
     m.onclick = e => { if (e.target === m) m.remove(); };
     $('#mClose', m).onclick = () => m.remove();
     $('#mOut', m).onclick = () => { m.remove(); signOut(); };
-    const mu = $('#mUsers', m); if (mu) mu.onclick = () => { m.remove(); openUsers(); };
+    const mu = $('#mUsers', m); if (mu) mu.onclick = () => { m.remove(); S.adm.sec = 'users'; setTab('admin'); };
   }
 
   /* ---------------- users (Owner) ---------------- */
@@ -1061,6 +1139,7 @@
       </button>`).join('');
     box.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => editUser(usersCache.find(u => u.email === b.dataset.edit)));
   }
+  function usersChanged() { S.adm.users = usersCache; S.adm.audit = null; renderUsers(); if (S.tab === 'admin') { admPaint(); loadAdmin(); } }
   function editUser(u) {
     const isNew = !u; u = u || { email: '', name: '', role: 'Operation', projects: [] };
     const owner = u.role === 'Owner';
@@ -1074,7 +1153,9 @@
       <label>Role<select id="fRole">${['Manager', 'Section Head', 'Supervisor', 'Operation', 'VHO'].map(r => `<option ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
       <div class="hint" id="fRoleHelp"></div>
       <div id="fProj" class="proj-pick">${projects.map(p => `<label class="pchk"><input type="checkbox" value="${h(p)}" ${(u.projects || []).indexOf(p) >= 0 ? 'checked' : ''}>${h(p)}</label>`).join('')}</div>`}
+      ${!isNew ? `<div class="uinfo"><span>Last seen <b>${h(ago(u.lastSeen))}</b></span><span>${h(u.device || 'Device unknown')}</span><span>Version <b>${h(u.version || 'old')}</b></span><span>${u.devices ? '🔔 Notifications on' : '🔕 Notifications off'}</span><span>${u.sessions || 0} signed-in phone${u.sessions === 1 ? '' : 's'}</span></div>` : ''}
       <button class="btn" id="fSave">${isNew ? 'Add user' : 'Save'}</button>
+      ${!isNew && !owner ? '<button class="btn ghost" id="fOut">Sign out of all phones</button>' : ''}
       ${!isNew && !owner ? '<button class="btn" style="background:#dc2626" id="fDel">Remove user</button>' : ''}
       <button class="btn ghost" id="fCancel">Cancel</button></div>`;
     document.body.appendChild(m);
@@ -1087,16 +1168,255 @@
       const body = { email: $('#fEmail', m).value.trim(), name: $('#fName', m).value.trim(), role: role ? role.value : 'Owner',
         projects: proj ? Array.from(proj.querySelectorAll('input:checked')).map(i => i.value) : [] };
       if (body.role === 'Supervisor' && !body.projects.length) return toast('Pick at least one project for the Supervisor');
-      try { usersCache = (await api('saveUser', { user: body })).data; m.remove(); renderUsers(); toast(isNew ? 'User added' : 'Saved'); }
+      try { usersCache = (await api('saveUser', { user: body })).data; m.remove(); usersChanged(); toast(isNew ? 'User added' : 'Saved', true); }
+      catch (e) { toast(e.message); }
+    };
+    const out = $('#fOut', m);
+    if (out) out.onclick = async () => {
+      if (!confirm('Sign ' + (u.name || u.email) + ' out of every phone? They can sign in again with Google.')) return;
+      try { const r = (await api('signOutUser', { email: u.email })).data; usersCache = r.users; m.remove(); usersChanged(); toast('Signed out of ' + r.signedOut + ' phone' + (r.signedOut === 1 ? '' : 's'), true); }
       catch (e) { toast(e.message); }
     };
     const del = $('#fDel', m);
     if (del) del.onclick = async () => {
       if (!confirm('Remove ' + u.email + '? They will be signed out and lose access.')) return;
-      try { usersCache = (await api('removeUser', { email: u.email })).data; m.remove(); renderUsers(); toast('User removed'); }
+      try { usersCache = (await api('removeUser', { email: u.email })).data; m.remove(); usersChanged(); toast('User removed', true); }
       catch (e) { toast(e.message); }
     };
   }
+
+  /* ---------------- Admin tab (Owner only) ---------------- */
+  const ADM_SECS = [['users', 'Users'], ['activity', 'Activity'], ['broadcast', 'Broadcast'], ['update', 'Update']];
+  const AUD_FILTERS = [['all', 'All'], ['note', 'Notes'], ['followup', 'Follow-ups'], ['user', 'Users'], ['signin', 'Sign-ins'], ['admin', 'Admin']];
+  function audType(a) {
+    const s = a.action || '';
+    if (/^Follow-up/.test(s)) return 'followup';
+    if (/^Note/.test(s)) return 'note';
+    if (/^Signed in/.test(s)) return 'signin';
+    if (/^User/.test(s)) return 'user';
+    return 'admin';
+  }
+  const AUD_ICON = { note: '✎', followup: '✓', user: '👤', signin: '→', admin: '⚡' };
+  const skel = n => Array.from({ length: n }, (_, i) => `<div class="skel-row" style="animation-delay:${i * 60}ms"><i class="skel c"></i><div><i class="skel w1"></i><i class="skel w2"></i></div></div>`).join('');
+  const ADM_ROLES = ['Owner', 'Manager', 'Section Head', 'Supervisor', 'Operation', 'VHO'];
+
+  function viewAdmin() {
+    const A = S.adm, i = ADM_SECS.findIndex(x => x[0] === A.sec);
+    return `<div class="sticky"><div class="page-title">Admin <small>Owner only</small></div>
+      <div class="seg" style="--i:${i};--n:${ADM_SECS.length}"><span class="seg-ind"></span>${ADM_SECS.map(([k, l]) => `<button class="${A.sec === k ? 'on' : ''}" data-as="${k}">${l}</button>`).join('')}</div></div>
+      <div id="admBody" class="adm-body">${admBody()}</div><div style="height:20px"></div>`;
+  }
+  function admBody() {
+    const A = S.adm;
+    if (A.sec === 'users') return admUsers();
+    if (A.sec === 'activity') return admActivity();
+    if (A.sec === 'broadcast') return admBroadcast();
+    return admUpdate();
+  }
+  function admPaint(fade) {
+    const b = $('#admBody'); if (!b) return;
+    b.innerHTML = admBody();
+    if (fade && !reduced) { b.classList.remove('swap'); void b.offsetWidth; b.classList.add('swap'); }
+    bindAdmin();
+  }
+  async function loadAdmin() {
+    const A = S.adm, need = [];
+    if (!A.users && A.sec !== 'activity') need.push(api('users').then(r => { A.users = usersCache = r.data; }));
+    if (!A.audit && (A.sec === 'activity' || A.sec === 'broadcast' || A.sec === 'update')) need.push(api('audit', { limit: 400 }).then(r => { A.audit = r.data; }));
+    if (!need.length) return bindAdmin();
+    try { await Promise.all(need); } catch (e) { toast(e.message); }
+    if (S.tab === 'admin') admPaint(false);
+  }
+  function bindAdmin() {
+    const A = S.adm;
+    app.querySelectorAll('[data-as]').forEach(b => b.onclick = () => {
+      if (A.sec === b.dataset.as) return;
+      A.sec = b.dataset.as; buzz(5);
+      const seg = $('.seg'); seg.style.setProperty('--i', ADM_SECS.findIndex(x => x[0] === A.sec));
+      seg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+      admPaint(true); loadAdmin();
+    });
+    const add = $('#admAdd'); if (add) add.onclick = () => editUser(null);
+    app.querySelectorAll('#admBody [data-uedit]').forEach(b => b.onclick = () => editUser((A.users || []).find(u => u.email === b.dataset.uedit)));
+    app.querySelectorAll('#admBody [data-af]').forEach(b => b.onclick = () => { A.af = b.dataset.af; admPaint(false); });
+    app.querySelectorAll('#admBody [data-aunit]').forEach(b => b.onclick = e => { e.stopPropagation(); openUnit(b.dataset.aunit); });
+    const aq = $('#aq');
+    if (aq) aq.oninput = () => { A.aq = aq.value; const l = $('#audList'); if (l) l.innerHTML = audList(); app.querySelectorAll('#admBody [data-aunit]').forEach(b => b.onclick = () => openUnit(b.dataset.aunit)); };
+    // broadcast form
+    const bt = $('#bcType'), bv = $('#bcVal'), ti = $('#bcTitle'), tx = $('#bcText');
+    if (bt) {
+      app.querySelectorAll('#admBody [data-bt]').forEach(b => b.onclick = () => { A.bc.type = b.dataset.bt; A.bc.value = ''; admPaint(false); });
+      if (bv) bv.onchange = () => { A.bc.value = bv.value; bcRefresh(); };
+      ti.oninput = () => { A.bc.title = ti.value; bcRefresh(); };
+      tx.oninput = () => { A.bc.text = tx.value; bcRefresh(); };
+      $('#bcSend').onclick = sendBroadcast;
+    }
+    const fu = $('#forceBtn'); if (fu) fu.onclick = doForceUpdate;
+  }
+
+  // --- Users
+  function admUsers() {
+    const list = S.adm.users;
+    if (!list) return `<div class="section"><div class="card">${skel(6)}</div></div>`;
+    const now = Date.now(), day = new Date(); day.setHours(0, 0, 0, 0);
+    const active = list.filter(u => u.lastSeen >= day.getTime()).length;
+    const onNow = list.filter(u => now - u.lastSeen < 10 * 60000).length;
+    const notif = list.filter(u => u.devices).length;
+    const old = list.filter(u => String(u.version || '0') !== APP_V).length;
+    const order = { Owner: 0, Manager: 1, 'Section Head': 2, Supervisor: 3, Operation: 4, VHO: 5 };
+    const sorted = list.slice().sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0) || (order[a.role] - order[b.role]));
+    const dot = u => now - u.lastSeen < 10 * 60000 ? 'on' : u.lastSeen >= day.getTime() ? 'today' : '';
+    return `<div class="section"><div class="stats">
+        <div class="stat"><b class="num">${list.length}</b><span>Users</span></div>
+        <div class="stat"><b class="num">${active}</b><span>Active today${onNow ? ` · <em>${onNow} now</em>` : ''}</span></div>
+        <div class="stat"><b class="num">${notif}</b><span>Notifications on</span></div>
+        <div class="stat ${old ? 'warn' : ''}"><b class="num">${old}</b><span>Old version</span></div>
+      </div></div>
+      <div class="section"><button class="btn" id="admAdd" style="width:100%">+ Add user</button></div>
+      <div class="section"><div class="section-h"><h3>Everyone · last seen first</h3></div><div class="card">
+      ${sorted.map((u, i) => `<button class="urow arow" data-uedit="${h(u.email)}" style="--d:${Math.min(i, 12) * 35}ms">
+        <div class="avatar sm">${h((u.name || u.email).split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase())}<i class="pres ${dot(u)}"></i></div>
+        <div class="urow-main"><b>${h(u.name || u.email)}</b>
+          <span>${u.lastSeen ? (now - u.lastSeen < 10 * 60000 ? '<em class="live-t">Using the app now</em>' : 'Seen ' + h(ago(u.lastSeen))) : 'Never opened the app'}${u.device ? ' · ' + h(u.device) : ''}</span>
+          <span class="utags">${u.lastSeen ? (String(u.version) === APP_V ? `<i class="ut ok">v${h(u.version)}</i>` : `<i class="ut warn">${u.version ? 'v' + h(u.version) : 'old version'}</i>`) : ''}<i class="ut ${u.devices ? 'ok' : ''}">${u.devices ? '🔔 on' : '🔕 off'}</i>${u.sessions ? `<i class="ut">${u.sessions} signed in</i>` : ''}</span></div>
+        <div class="urow-side"><span class="role-tag dark">${h(u.role)}</span></div>
+      </button>`).join('')}</div></div>`;
+  }
+
+  // --- Activity log
+  function audRows() {
+    const A = S.adm, q = A.aq.trim().toLowerCase();
+    return (A.audit || []).filter(a => (A.af === 'all' || audType(a) === A.af) &&
+      (!q || [a.name, a.action, a.unit, a.details].join(' ').toLowerCase().indexOf(q) >= 0));
+  }
+  function audList() {
+    const rows = audRows();
+    if (!rows.length) return `<div class="empty">${S.adm.audit && S.adm.audit.length ? 'Nothing matches' : 'No activity yet. Everything people do in the app from now on shows up here.'}</div>`;
+    const groups = [];
+    rows.slice(0, 250).forEach(a => { const ts = a.ts || parseTime(a.time); const k = dayLabel(ts); let g = groups[groups.length - 1]; if (!g || g.k !== k) groups.push(g = { k: k, items: [] }); g.items.push(Object.assign({ _ts: ts }, a)); });
+    return groups.map(g => `<div class="day">${h(g.k)}</div><div class="card group">${g.items.map(a => { const t = audType(a); return `
+      <div class="aud t-${t}"><div class="aud-ico">${AUD_ICON[t]}</div>
+        <div class="aud-main"><div class="aud-line"><b>${h(a.name)}</b> ${h(a.action.toLowerCase())}${a.unit ? ` <button class="aud-unit" data-aunit="${h(a.unit)}">${h(a.unit)}</button>` : ''}</div>
+          ${a.details ? `<div class="aud-det">${h(a.details)}</div>` : ''}</div>
+        <div class="aud-time">${a._ts ? hhmm(a._ts) : h(to12(a.time))}</div></div>`; }).join('')}</div>`).join('');
+  }
+  function admActivity() {
+    const A = S.adm;
+    if (!A.audit) return `<div class="section"><div class="card">${skel(7)}</div></div>`;
+    return `<div class="section" style="padding-top:12px"><div class="search">${ICON.search}<input id="aq" placeholder="Search person, unit or text" value="${h(A.aq)}" autocomplete="off"></div></div>
+      <div class="chips" style="margin-top:10px">${AUD_FILTERS.map(([k, l]) => `<button class="chip ${A.af === k ? 'on' : ''}" data-af="${k}">${l}</button>`).join('')}</div>
+      <div id="audList">${audList()}</div>`;
+  }
+
+  // --- Broadcast
+  function bcTargets() {
+    const A = S.adm, users = (A.users || []).filter(u => u.email !== (S.user || {}).email);
+    const t = A.bc;
+    if (t.type === 'role') return users.filter(u => u.role === t.value);
+    if (t.type === 'project') return users.filter(u => (u.projects || []).indexOf(t.value) >= 0 || (u.watchProjects || []).indexOf(t.value) >= 0);
+    if (t.type === 'user') return users.filter(u => u.email === t.value);
+    return users;
+  }
+  function bcReach() {
+    const A = S.adm;
+    if (!A.users) return 'Counting…';
+    if (A.bc.type !== 'all' && !A.bc.value) return 'Pick who should get it';
+    const list = bcTargets(), ph = list.filter(u => u.devices).length;
+    return list.length ? `Reaches <b>${list.length}</b> ${list.length === 1 ? 'person' : 'people'} · <b>${ph}</b> with notifications on` : 'Nobody matches that choice';
+  }
+  function bcRefresh() {
+    const A = S.adm, r = $('#bcReach'), pt = $('#pvTitle'), pb = $('#pvBody'), c = $('#bcCount');
+    if (r) r.innerHTML = bcReach();
+    if (pt) pt.textContent = A.bc.title || ('Message from ' + ((S.user || {}).name || 'the Owner'));
+    if (pb) pb.textContent = A.bc.text || 'Your message shows here';
+    if (c) c.textContent = A.bc.text.length + '/300';
+    const send = $('#bcSend'); if (send) send.disabled = !A.bc.text.trim() || (A.bc.type !== 'all' && !A.bc.value);
+  }
+  function admBroadcast() {
+    const A = S.adm, t = A.bc;
+    const projects = Array.from(new Set(S.data.units.map(x => x.projectBase).filter(Boolean))).sort();
+    let pick = '';
+    if (t.type === 'role') pick = `<select id="bcVal"><option value="">Choose a role…</option>${ADM_ROLES.filter(r => r !== 'Owner').map(r => `<option ${t.value === r ? 'selected' : ''}>${r}</option>`).join('')}</select>`;
+    if (t.type === 'project') pick = `<select id="bcVal"><option value="">Choose a project…</option>${projects.map(p => `<option ${t.value === p ? 'selected' : ''}>${h(p)}</option>`).join('')}</select>`;
+    if (t.type === 'user') pick = `<select id="bcVal"><option value="">Choose a person…</option>${(A.users || []).filter(u => u.email !== (S.user || {}).email).map(u => `<option value="${h(u.email)}" ${t.value === u.email ? 'selected' : ''}>${h(u.name || u.email)} · ${h(u.role)}</option>`).join('')}</select>`;
+    const sent = (A.audit || []).filter(a => a.action === 'Broadcast sent').slice(0, 5);
+    return `<div class="section"><div class="card bc-card">
+        <div class="bc-lbl">Send to</div>
+        <div class="bc-types" id="bcType">${[['all', 'Everyone'], ['role', 'A role'], ['project', 'A project'], ['user', 'One person']].map(([k, l]) => `<button class="chip ${t.type === k ? 'on' : ''}" data-bt="${k}">${l}</button>`).join('')}</div>
+        ${pick}
+        <input id="bcTitle" maxlength="80" placeholder="Title (optional)" value="${h(t.title)}">
+        <textarea id="bcText" maxlength="300" rows="4" placeholder="Write your message…">${h(t.text)}</textarea>
+        <div class="bc-meta"><span id="bcReach">${bcReach()}</span><span id="bcCount">${t.text.length}/300</span></div>
+        <div class="bc-lbl">Preview</div>
+        <div class="notif-pv"><img src="icon-192.png" alt=""><div><div class="pv-app">ROMS Fleet · now</div><b id="pvTitle">${h(t.title || ('Message from ' + ((S.user || {}).name || 'the Owner')))}</b><div id="pvBody">${h(t.text || 'Your message shows here')}</div></div></div>
+        <button class="btn bc-send" id="bcSend" ${!t.text.trim() || (t.type !== 'all' && !t.value) ? 'disabled' : ''}>${ICON.mega}<span>Send now</span></button>
+      </div></div>
+      ${sent.length ? `<div class="section"><div class="section-h"><h3>Recently sent</h3></div><div class="card group">${sent.map(a => `<div class="aud t-admin"><div class="aud-ico">📣</div><div class="aud-main"><div class="aud-det" style="color:var(--ink)">${h(a.details)}</div></div><div class="aud-time">${h(to12(a.time))}</div></div>`).join('')}</div></div>` : ''}`;
+  }
+  async function sendBroadcast() {
+    const A = S.adm, b = $('#bcSend');
+    const who = A.bc.type === 'all' ? 'everyone' : A.bc.type === 'user' ? (((A.users || []).find(u => u.email === A.bc.value) || {}).name || A.bc.value) : A.bc.value;
+    if (!confirm('Send this message to ' + who + '?')) return;
+    b.disabled = true; b.classList.add('sending');
+    try {
+      const r = (await api('broadcast', { title: A.bc.title, text: A.bc.text, target: { type: A.bc.type, value: A.bc.value } })).data;
+      b.classList.remove('sending'); b.classList.add('sent');
+      toast('Sent to ' + r.sent + (r.sent === 1 ? ' person' : ' people') + ' · ' + r.withPhone + ' with notifications', true);
+      A.bc.title = ''; A.bc.text = ''; A.audit = null;
+      setTimeout(() => { admPaint(false); loadAdmin(); }, 900);
+    } catch (e) { b.disabled = false; b.classList.remove('sending'); toast(e.message); }
+  }
+
+  // --- Force update
+  function admUpdate() {
+    const A = S.adm, users = A.users || [];
+    const last = (A.audit || []).find(a => a.action === 'Force update');
+    const old = users.filter(u => u.lastSeen && String(u.version || '0') !== APP_V);
+    return `<div class="section"><div class="card upd-card">
+        <div class="upd-ico">${ICON.bolt}</div>
+        <h3>Force update</h3>
+        <p>Every phone drops its saved copy and reloads the newest version of ROMS Fleet. Phones with the app open do it within 2 minutes; others do it the next time they open it.</p>
+        <div class="upd-facts"><div><b>v${APP_V}</b><span>Newest version</span></div><div><b class="${old.length ? 'warn' : ''}">${A.users ? old.length : '…'}</b><span>On an old version</span></div><div><b>${last ? h(ago(last.ts || parseTime(last.time))) : 'never'}</b><span>Last forced</span></div></div>
+        <button class="btn upd-btn" id="forceBtn">${ICON.refresh}<span>Force update all phones</span></button>
+      </div></div>
+      ${old.length ? `<div class="section"><div class="section-h"><h3>Not on v${APP_V} yet</h3></div><div class="card">${old.map(u => `<div class="urow" style="cursor:default"><div class="avatar sm">${h((u.name || u.email).split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase())}</div><div class="urow-main"><b>${h(u.name || u.email)}</b><span>${u.version ? 'v' + h(u.version) : 'Old version'} · seen ${h(ago(u.lastSeen))}</span></div><div class="urow-side"><span class="role-tag dark">${h(u.role)}</span></div></div>`).join('')}</div></div>` : ''}`;
+  }
+  async function doForceUpdate() {
+    if (!confirm('Make every phone reload the newest version of ROMS Fleet?')) return;
+    const b = $('#forceBtn'); b.disabled = true; b.classList.add('spin');
+    try {
+      const r = (await api('forceUpdate')).data;
+      store.set('forceTs', r.forceTs);
+      toast('All phones will update within 2 minutes', true);
+      S.adm.audit = null; setTimeout(loadAdmin, 400);
+    } catch (e) { toast(e.message); }
+    b.disabled = false; b.classList.remove('spin');
+  }
+
+  /* ---------------- pull to refresh ---------------- */
+  (function pullToRefresh() {
+    const ind = document.createElement('div'); ind.className = 'ptr'; ind.innerHTML = ICON.refresh; document.body.appendChild(ind);
+    let y0 = null, d = 0;
+    const reset = () => { ind.classList.add('back'); ind.style.transform = ''; ind.style.opacity = ''; ind.classList.remove('ready'); };
+    window.addEventListener('touchstart', e => {
+      if (window.scrollY > 0 || !S.session || sheet.classList.contains('open') || document.querySelector('.menu') || e.touches.length > 1) { y0 = null; return; }
+      y0 = e.touches[0].clientY; d = 0; ind.classList.remove('back');
+    }, { passive: true });
+    window.addEventListener('touchmove', e => {
+      if (y0 == null) return;
+      d = Math.max(0, Math.min((e.touches[0].clientY - y0) * 0.5, 95));
+      if (window.scrollY > 0) { y0 = null; return reset(); }
+      ind.style.transform = `translate(-50%, ${d}px) rotate(${d * 4}deg)`; ind.style.opacity = Math.min(d / 55, 1);
+      const ready = d >= 68; if (ready && !ind.classList.contains('ready')) buzz(10); ind.classList.toggle('ready', ready);
+    }, { passive: true });
+    window.addEventListener('touchend', () => {
+      if (y0 == null) return; y0 = null;
+      if (d < 68) return reset();
+      ind.classList.add('back', 'spin'); ind.style.transform = 'translate(-50%, 64px)';
+      if (S.tab === 'admin') { S.adm.users = null; S.adm.audit = null; }
+      loadAll(false).finally(() => { ind.classList.remove('spin'); reset(); if (S.tab === 'admin') loadAdmin(); });
+    });
+  })();
 
   window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installEvt = e; if (S.tab === 'overview' && S.session) { render.keepScroll = true; render(); } });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && S.session) loadAll(true); });
@@ -1116,7 +1436,7 @@
       history.replaceState(null, '', location.pathname);
     } else if (hp.get('error')) {
       S.loginError = hp.get('error').replace(/^AUTH:\s*/, ''); history.replaceState(null, '', location.pathname);
-    } else if (['overview', 'units', 'alerts', 'notes'].indexOf(hash) >= 0) S.tab = hash;
+    } else if (['overview', 'units', 'alerts', 'notes', 'admin'].indexOf(hash) >= 0) S.tab = hash;
 
     if (!navigator.onLine) netBar('down');
     if (!S.session) { renderLogin(); return hideBoot(); }

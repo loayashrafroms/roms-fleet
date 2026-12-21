@@ -32,7 +32,7 @@
   const key = (location.hash.match(/k=([0-9a-f]{16,64})/i) || [])[1];
   const card = document.getElementById('card');
   if (!key) {
-    card.innerHTML = '<h1>ROMS Fleet GPS bookmark</h1><p class="err">This link is missing its key. Ask Loay for the full setup link.</p>';
+    card.innerHTML = '<h1>ROMS Fleet GPS bookmark</h1><p class="err">This link is missing its key. Ask the developer for the full setup link.</p>';
   } else {
     const code = "javascript:(function(){window.ROMS_KEY='" + key + "';var s=document.createElement('script');s.src='https://loayashrafroms.github.io/roms-fleet/relay.js?v='+Date.now();document.body.appendChild(s);})();";
     card.innerHTML = `
