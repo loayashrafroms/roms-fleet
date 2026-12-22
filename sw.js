@@ -1,6 +1,6 @@
 // Caches the app shell so ROMS Fleet opens instantly and offline.
 // Bump VERSION whenever you change any app file.
-const VERSION = 'roms-fleet-v17';
+const VERSION = 'roms-fleet-v18';
 try { importScripts('i18n.js'); } catch (e) { /* notifications stay in English */ }
 const SHELL = ['./', './index.html', './styles.css', './app.js', './i18n.js', './config.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png', './logo-white.png'];
@@ -78,7 +78,7 @@ async function onPush() {
   for (const i of items) {
     if (isTruckNews(i)) { if (!trucks.has(i.unit)) trucks.set(i.unit, []); trucks.get(i.unit).push(i); continue; }
     const own = i.kind === 'broadcast';   // the Owner's own words are never translated
-    await show(own ? i.title : tr(i.title), { body: own ? i.body : tr(i.body), tag: 'n-' + i.id, data: { url: i.unit ? './#unit=' + encodeURIComponent(i.unit) : './#alerts' } });
+    await show(own ? i.title : tr(i.title), { body: own ? i.body : tr(i.body), tag: 'n-' + i.id, data: { url: i.unit ? './#unit=' + encodeURIComponent(i.unit) : i.kind === 'join' ? './#admin' : './#alerts' } });
   }
   for (const [unit, list] of trucks) {
     const tag = 'truck-' + unit;

@@ -4,7 +4,7 @@
   const CFG = window.ROMS_CONFIG || {};
   const $ = (s, el) => (el || document).querySelector(s);
   const app = $('#app'), sheet = $('#sheet');
-  const APP_V = '17';   // keep in step with sw.js VERSION
+  const APP_V = '18';   // keep in step with sw.js VERSION
   const I18N = window.ROMS_I18N || { ar: false, tr: x => x };
   const LOC = I18N.ar ? 'ar-EG-u-nu-latn' : 'en-GB';
   const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -18,7 +18,6 @@
     { key: 'service', label: 'Service', short: 'Service' },
   ];
   const COLORS = { trip: '#16a34a', rfr: '#d97706', garage: '#dc2626', idle: '#94a3b8', service: '#1b4586', other: '#cbd5e1' };
-  const KPI_STATUS = { 'ON TRIP': 'trip', 'ON TRIP (RFR)': 'rfr', 'IN GARAGE': 'garage', 'IDLE': 'idle', 'SERVICE': 'service' };
 
   const store = {
     get(k, d) { try { const v = localStorage.getItem('roms.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -45,7 +44,10 @@
     loginError: '',
     installEvt: null,
     anim: true,
-    adm: { sec: 'users', users: null, audit: null, af: 'all', aq: '', bc: { type: 'all', value: '', title: '', text: '' } },
+    pending: store.get('pending', null),   // waiting for the Owner to approve this phone
+    joins: 0,
+    ov: { type: store.get('ovType', 'Truck'), project: 'all', metric: 'avail', stuck: 'garage', sort: 'size' },
+    adm: { sec: 'users', users: null, joins: null, roles: null, audit: null, af: 'all', aq: '', bc: { type: 'all', value: '', title: '', text: '' } },
   };
 
   /* ---------------- utils ---------------- */
@@ -141,6 +143,7 @@
     }
     if (!j.ok) {
       const msg = String(j.error || 'Something went wrong').replace(/^AUTH:\s*/, '');
+      if (j.pending) { const e = new Error(msg); e.pending = j.pending; throw e; }
       if (j.auth) { signOutLocal(msg); }
       throw new Error(msg);
     }
@@ -153,7 +156,7 @@
     try {
       // One request: fleet + alerts feed + your alerts, served from the server's ready-made copy
       const b = await api('boot', { since: 0, feedLimit: 200 });
-      S.data = b.data; S.user = Object.assign({}, S.user || {}, b.user); S.feed = b.feed; S.inbox = b.inbox.items; S.offline = false;
+      S.data = b.data; S.user = Object.assign({}, S.user || {}, b.user); S.feed = b.feed; S.inbox = b.inbox.items; S.joins = b.joins || 0; S.offline = false;
       if (!S.feedSeen && S.feed.length) { S.feedSeen = S.feed[0].ts; store.set('feedSeen', S.feedSeen); }
       store.set('snapshot', S.data); store.set('feed', S.feed); store.set('user', S.user); store.set('inbox', S.inbox);
       if (checkForce(S.data.forceTs)) return;
@@ -275,13 +278,60 @@
   /* ---------------- auth ---------------- */
   function signOutLocal(msg) {
     S.session = null; S.user = null; S.data = null; S.feed = null; S.inbox = [];
-    ['session', 'user', 'snapshot', 'feed', 'inbox', 'pushSent', 'pushWanted'].forEach(store.del);
+    ['session', 'user', 'snapshot', 'feed', 'inbox', 'pushSent', 'pushWanted'].forEach(store.del); S.joins = 0;
+    Object.assign(S.adm, { users: null, joins: null, roles: null, audit: null });
     syncSwAuth();
     S.loginError = msg || '';
     renderLogin();
   }
 
+  /* ---------------- waiting for approval ---------------- */
+  function setPending(p) { S.pending = p; if (p) store.set('pending', p); else store.del('pending'); }
+  function renderPending() {
+    closeSheet();
+    const p = S.pending, no = p.status === 'declined';
+    app.innerHTML = `<div class="login wait ${no ? 'no' : ''}">
+      <img class="login-logo" src="logo-white.png" alt="Reliance Operations &amp; Maintenance Services">
+      <div class="wait-ico">${no ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path class="hand" d="M12 7v5l3 2"/></svg>'}</div>
+      <h1>${no ? 'Request declined' : 'Waiting for approval'}</h1>
+      <p>${no ? 'Your request to use ROMS Fleet was declined. If this is a mistake, talk to the fleet team.' : 'Your request was sent. ROMS Fleet opens here by itself as soon as it is approved.'}</p>
+      <div class="wait-who no-tr"><b>${h(p.name || '')}</b><span>${h(p.email)}</span></div>
+      ${no ? '' : '<ol class="wait-steps"><li class="ok">Signed in with Google</li><li class="ok">Request sent</li><li class="now">Waiting for approval</li></ol>'}
+      <button class="btn light" id="wCheck">Check now</button>
+      <button class="link wait-other" id="wOther">Use another account</button>
+      <button class="lang-btn no-tr" id="langBtn">${I18N.ar ? 'English' : 'العربية'}</button>
+    </div>`;
+    $('#langBtn').onclick = () => switchLang(I18N.ar ? 'en' : 'ar');
+    $('#wCheck').onclick = async e => { e.target.disabled = true; await checkPending(true); const b = $('#wCheck'); if (b) b.disabled = false; };
+    $('#wOther').onclick = () => {
+      setPending(null); S.loginError = '';
+      if (window.ROMS_MOCK) return renderLogin();
+      loadGis(() => { google.accounts.id.disableAutoSelect(); renderLogin(); });
+    };
+  }
+  async function checkPending(tell) {
+    if (!S.pending || S.session || checkPending.busy) return;
+    checkPending.busy = true;
+    try {
+      const j = await api('joinStatus', { email: S.pending.email, token: S.pending.token });
+      if (S.netDown) netBar('up');
+      if (!S.pending) return;
+      if (j.status === 'approved') {
+        S.session = j.session; S.user = j.user; setPending(null);
+        store.set('session', S.session); store.set('user', S.user);
+        app.innerHTML = '<div class="splash"><img class="boot-logo" src="logo-white.png" alt="Reliance"><div class="wait-ok"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="boot-name">You’re approved</div><div class="boot-sub">Opening ROMS Fleet…</div></div>';
+        buzz(20);
+        return void setTimeout(() => { history.replaceState(null, '', location.pathname + location.search); location.reload(); }, 1500);
+      }
+      if (j.status === 'gone') { setPending(null); S.loginError = 'Sign in again to send a new request.'; return renderLogin(); }
+      if (j.status !== S.pending.status) { setPending(Object.assign({}, S.pending, { status: j.status })); return renderPending(); }
+      if (tell) toast(j.status === 'declined' ? 'Still declined' : 'Not approved yet');
+    } catch (e) { if (!navigator.onLine || e instanceof TypeError) netBar('down'); else if (tell) toast(e.message); }
+    finally { checkPending.busy = false; }
+  }
+
   function renderLogin() {
+    if (S.pending) return renderPending();
     closeSheet();
     app.innerHTML = `<div class="login">
       <img class="login-logo" src="logo-white.png" alt="Reliance Operations &amp; Maintenance Services">
@@ -327,7 +377,10 @@
       store.set('session', S.session); store.set('user', S.user);
       app.innerHTML = SPLASH;
       await loadAll(true);
-    } catch (e) { S.loginError = e.message; renderLogin(); }
+    } catch (e) {
+      if (e.pending) { setPending(e.pending); return renderPending(); }
+      S.loginError = e.message; renderLogin();
+    }
   }
   async function signOut() {
     try {
@@ -372,7 +425,7 @@
         ${tabBtn('alerts', 'Alerts', ICON.alerts, ac)}
         ${tabBtn('notes', 'Follow-ups', ICON.notes, fu)}
         ${tabBtn('settings', 'Settings', ICON.settings)}
-        ${owner ? tabBtn('admin', 'Admin', ICON.admin) : ''}
+        ${owner ? tabBtn('admin', 'Admin', ICON.admin, S.joins) : ''}
       </nav>`;
     bind();
     if (anim) animateIn();
@@ -388,7 +441,7 @@
   }
   function setTab(t) {
     if (S.tab !== t) { S.anim = true; buzz(6); }
-    if (t === 'admin') { S.adm.users = null; S.adm.audit = null; }
+    if (t === 'admin') { S.adm.users = null; S.adm.audit = null; if (S.joins) S.adm.sec = 'users'; }
     S.tab = t;
     if (t === 'alerts' && S.feed && S.feed.length) { /* mark seen after showing */ setTimeout(() => { S.feedSeen = S.feed[0].ts; store.set('feedSeen', S.feedSeen); }, 1500); }
     if (t === 'alerts' && S.inbox && S.inbox.length) markInboxSeen();
@@ -417,18 +470,15 @@
     const hr = new Date().getHours();
     return hr < 5 ? 'Working late' : hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
   }
-  // Entrance animation: numbers count up and the availability ring fills
+  // Entrance animation: numbers count up
   function animateIn() {
     if (S.tab !== 'overview') return;
-    app.querySelectorAll('.t-val.num, .ring-c b, .mix-row b.num, .metric b.num').forEach(el => {
+    app.querySelectorAll('.cnt').forEach(el => {
       const m = el.textContent.match(/^(\D*)(\d+(?:\.\d+)?)(.*)$/); if (!m) return;
-      const target = parseFloat(m[2]), dec = (m[2].split('.')[1] || '').length, t0 = performance.now(), dur = 950;
-      const step = t => { const p = Math.min((t - t0) / dur, 1), e = 1 - Math.pow(1 - p, 3); el.textContent = m[1] + (target * e).toFixed(dec) + m[3]; if (p < 1) requestAnimationFrame(step); };
+      const target = parseFloat(m[2]), dec = (m[2].split('.')[1] || '').length, t0 = performance.now(), dur = 850;
+      const step = t => { const p = Math.max(0, Math.min((t - t0) / dur, 1)), e = 1 - Math.pow(1 - p, 3); el.textContent = m[1] + (target * e).toFixed(dec) + m[3]; if (p < 1) requestAnimationFrame(step); };
       el.textContent = m[1] + (0).toFixed(dec) + m[3]; requestAnimationFrame(step);
     });
-    const arc = $('#ringArc');
-    if (arc) { const full = arc.getAttribute('stroke-dasharray'), c = full.split(' ')[1]; arc.style.transition = 'none'; arc.setAttribute('stroke-dasharray', '0 ' + c);
-      requestAnimationFrame(() => requestAnimationFrame(() => { arc.style.transition = 'stroke-dasharray 1.1s cubic-bezier(.2,.8,.2,1)'; arc.setAttribute('stroke-dasharray', full); })); }
   }
   function markInboxSeen() {
     S.inboxShownSeen = S.inboxSeen;
@@ -443,77 +493,203 @@
     units.forEach(u => { c[u.statusKey] = (c[u.statusKey] || 0) + 1; });
     return c;
   }
-  function kpi(label) { return (S.data.kpis || []).find(k => k.label === label); }
+  // The dashboard: everything below the filters is worked out from the same set of units
+  const KEYS5 = ['trip', 'rfr', 'garage', 'idle', 'service'];
+  const pct = (a, b) => b ? Math.round(a / b * 1000) / 10 : 0;
+  const hoursIn = t => { const m = String(t || '').match(/([\d.]+)\s*(minute|hour|day|week|month|year)/i); return m ? +m[1] * ({ minute: 1 / 60, hour: 1, day: 24, week: 168, month: 720, year: 8760 })[m[2].toLowerCase()] : 0; };
+  const garageDays = u => Number(u.daysInGarage) || hoursIn(u.timeInStatus) / 24;
+  const idleDays = u => hoursIn(u.timeInStatus) / 24;
+  const METRICS = {
+    avail: { label: 'Availability', unit: '%', up: true, f: n => pct(sum(n) - n[2], sum(n)) },
+    util: { label: 'Utilisation', unit: '%', up: true, f: n => pct(n[0] + n[1], sum(n)) },
+    garage: { label: 'In garage', unit: '', up: false, f: n => n[2] },
+    idle: { label: 'Idle', unit: '', up: false, f: n => n[3] },
+  };
+  const sum = a => a.reduce((x, y) => x + y, 0);
+  function ovUnits() { const o = S.ov; return S.data.units.filter(u => (o.type === 'all' || u.type === o.type) && (o.project === 'all' || (u.projectBase || '—') === o.project)); }
+  /** Last 14 days for the chosen type. The log has no project history, so it only exists for the whole fleet. */
+  function ovTrend() {
+    const t = S.data.trend, o = S.ov; if (!t || o.project !== 'all') return null;
+    if (o.type !== 'all') return t[o.type] && t[o.type].length > 1 ? t[o.type] : null;
+    if (!t.Truck || !t.Trailer || t.Truck.length < 2 || t.Truck.length !== t.Trailer.length) return null;
+    return t.Truck.map((x, i) => ({ d: x.d, n: x.n.map((v, k) => v + t.Trailer[i].n[k]), ev: x.ev.map((v, k) => v + t.Trailer[i].ev[k]) }));
+  }
+  const dLabel = d => { const p = d.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]).toLocaleDateString(LOC, { weekday: 'short', day: 'numeric', month: 'short' }); };
+  const round1 = n => Math.round(n * 10) / 10;
+  function delta(now, prev, upGood, unit) {
+    if (prev == null) return '';
+    const d = round1(now - prev); if (!d) return '<span class="dl">no change</span>';
+    return `<span class="dl ${(d > 0) === upGood ? 'good' : 'bad'}">${d > 0 ? '▲' : '▼'} ${Math.abs(d)}${unit === '%' ? '%' : ''}</span>`;
+  }
+  function spark(vals) {
+    if (!vals || vals.length < 3) return '';
+    const lo = Math.min(...vals), hi = Math.max(...vals), r = hi - lo || 1, X = i => 3 + i * 74 / (vals.length - 1), Y = v => 21 - (v - lo) / r * 17;
+    return `<svg class="spark" viewBox="0 0 80 24" aria-hidden="true"><polyline points="${vals.map((v, i) => X(i).toFixed(1) + ',' + Y(v).toFixed(1)).join(' ')}"/><circle cx="${X(vals.length - 1)}" cy="${Y(vals[vals.length - 1]).toFixed(1)}" r="3"/></svg>`;
+  }
 
   function viewOverview() {
-    const d = S.data, c = counts(d.units);
-    const avail = kpi('FLEET AVAILABILITY'), util = kpi('UTILISATION');
-    const availPct = parseFloat(avail ? avail.value : 0) || 0;
-    const R = 46, C = 2 * Math.PI * R;
-    const mixKeys = ['trip', 'rfr', 'garage', 'idle', 'service'];
-    const total = d.units.length || 1;
-
-    const tiles = (d.kpis || []).filter(k => KPI_STATUS[k.label]).map(k => {
-      const key = KPI_STATUS[k.label];
-      return `<button class="card tile s-${key}" data-status="${key}"><div class="t-label">${h(k.label)}</div><div class="t-val num">${h(k.value)}</div><div class="t-note">${h(k.note.replace(/^[\d.]+% of fleet\s*·\s*/, ''))}</div></button>`;
-    }).join('');
-    const totalK = kpi('TOTAL FLEET');
-    const totalTile = totalK ? `<button class="card tile" data-status="all" style="background:#0b1f3a;color:#fff"><div class="t-label" style="color:#93c5fd">${h(totalK.label)}</div><div class="t-val num">${h(totalK.value)}</div><div class="t-note" style="color:#cbd5e1">${h(totalK.note)}</div></button>` : '';
-    const secondary = (d.kpis || []).filter(k => !KPI_STATUS[k.label] && k.label !== 'TOTAL FLEET' && k.label !== 'FLEET AVAILABILITY');
-
-    // project status bars from units
-    const byProj = {};
-    d.units.forEach(u => { const p = u.projectBase || '—'; (byProj[p] = byProj[p] || []).push(u); });
-    const projects = (d.projects || []).filter(p => !p.isTotal && (+p.totalActive > 0));
-    const totalRow = (d.projects || []).find(p => p.isTotal);
-
-    const att = (d.attention || []).map(sec => {
-      const valIdx = sec.headers.findIndex(x => /time|days/i.test(x));
-      const subIdx = sec.headers.findIndex(x => /driver|location/i.test(x));
-      const projIdx = sec.headers.findIndex(x => /project/i.test(x));
-      return `<div class="card att"><div class="att-h"><span class="dot"></span>${h(titleCase(sec.title))}</div>
-        ${sec.rows.map(r => `<button class="att-row" data-unit="${h(r[0])}">
-          <div class="att-unit">${h(r[0])}</div>
-          <div><div class="att-sub ar">${h(r[subIdx] || '')}</div><div class="att-sub">${h(r[projIdx] || '—')}</div></div>
-          <div class="att-val">${h(r[valIdx] || '')}${/^\d+$/.test(r[valIdx] || '') ? ' days' : ''}</div></button>`).join('')}
-      </div>`;
-    }).join('');
+    const o = S.ov, all = S.data.units;
+    const projects = Array.from(new Set(all.map(u => u.projectBase || '—'))).sort((a, b) => a === '—' ? 1 : b === '—' ? -1 : a.localeCompare(b));
+    if (o.project !== 'all' && projects.indexOf(o.project) < 0) o.project = 'all';
+    const us = ovUnits(), c = counts(us), n = us.length || 1, tr = ovTrend(), prev = tr && tr[tr.length - 2];
+    const working = c.trip + c.rfr, idx = ['Truck', 'Trailer', 'all'].indexOf(o.type);
+    // status ring
+    let at = 0;
+    const arcs = KEYS5.filter(k => c[k]).map(k => { const w = c[k] / n * 100, s = at; at += w; const gap = us.length === c[k] ? 0 : Math.min(1.1, w * 0.4);
+      return `<circle cx="60" cy="60" r="50" pathLength="100" stroke="${COLORS[k]}" stroke-dasharray="${(w - gap).toFixed(2)} 100" stroke-dashoffset="${(-s).toFixed(2)}"/>`; }).join('');
+    const legend = KEYS5.map((k, i) => `<button class="lg" data-dst="${k}"><i style="background:${COLORS[k]}"></i><span>${statusOf(k).short}</span>${prev ? delta(c[k], prev.n[i], k === 'trip', '') : ''}<b>${c[k]}</b></button>`).join('');
+    // figures
+    const idleLong = us.filter(u => u.statusKey === 'idle' && idleDays(u) > 3), rest = us.filter(u => u.rest), withRfr = us.filter(u => u.latestOpenRfr);
+    const gar = us.filter(u => u.statusKey === 'garage'), avgG = gar.length ? round1(sum(gar.map(garageDays)) / gar.length) : 0;
+    const M = METRICS, hist = k => tr && tr.map(x => M[k].f(x.n));
+    const tile = (id, label, val, extra, sp) => `<button class="card fig" data-fig="${id}"><span>${label}</span><b class="cnt">${val}</b><div>${extra || ''}</div>${sp || ''}</button>`;
+    const figs = [
+      tile('working', 'Utilisation', pct(working, n) + '%', (prev ? delta(pct(working, n), M.util.f(prev.n), true, '%') : '') + `<em>${working} of ${us.length}</em>`, spark(hist('util'))),
+      tile('garage', 'In garage', c.garage, (prev ? delta(c.garage, prev.n[2], false, '') : '') + `<em>${pct(c.garage, n)}%</em>`, spark(hist('garage'))),
+      tile('rfr', 'With an open RFR', withRfr.length, `<em>${withRfr.filter(u => u.statusKey !== 'garage').length} not in garage</em>`),
+      tile('idle3', 'Idle over 3 days', idleLong.length, `<em>of ${c.idle} idle</em>`),
+      tile('rest', 'On 24H rest', rest.length, `<em>${pct(rest.length, n)}%</em>`),
+      tile('avg', 'Average garage stay', avgG, '<em>days</em>'),
+    ].join('');
 
     return `${heroHtml()}
-      <div class="card overview-card">
-        <div class="ring">
-          <svg viewBox="0 0 112 112"><circle cx="56" cy="56" r="${R}" fill="none" stroke="#e2e8f0" stroke-width="12"/>
-          <circle id="ringArc" cx="56" cy="56" r="${R}" fill="none" stroke="#2563eb" stroke-width="12" stroke-linecap="round"
-            stroke-dasharray="${(C * availPct / 100).toFixed(1)} ${C.toFixed(1)}"/></svg>
-          <div class="ring-c"><div><b class="num">${h(avail ? avail.value : '—')}</b><span>Availability</span></div></div>
-        </div>
-        <div class="mix-rows">
-          <div class="mix-row"><i style="background:#0b1f3a"></i><span>Total fleet</span><b class="num">${h(totalK ? totalK.value : c.all)}</b></div>
-          <div class="mix-row"><i style="background:#2563eb"></i><span>Utilisation</span><b class="num">${h(util ? util.value : '—')}</b></div>
-          <div class="mix-row"><i style="background:#16a34a"></i><span>Working now</span><b class="num">${c.trip + c.rfr}</b></div>
-        </div>
-        <div class="mixbar">${mixKeys.map(k => `<span style="width:${(c[k] / total * 100).toFixed(2)}%;background:${COLORS[k]}"></span>`).join('')}</div>
-      </div>
+      <div class="dash-f"><div class="seg" style="--n:3;--i:${idx}"><span class="seg-ind"></span>${[['Truck', 'Trucks'], ['Trailer', 'Trailers'], ['all', 'All']].map(([k, l]) => `<button data-ot="${k}" class="${o.type === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <select class="select" id="ovProj" aria-label="Project"><option value="all">All projects</option>${projects.map(p => `<option value="${h(p)}" ${o.project === p ? 'selected' : ''}>${p === '—' ? 'No project' : h(p)}</option>`).join('')}</select></div>
       ${installBanner()}
-      <div class="section" style="padding-top:4px"><div class="tiles">${tiles}${totalTile}</div></div>
-      <div class="section"><div class="section-h"><h3>Key metrics</h3></div>
-        <div class="chips-scroll">${secondary.map(k => `<div class="card metric"><b class="num">${h(k.value)}</b><span>${h(titleCase(k.label))}</span></div>`).join('')}</div>
-      </div>
-      <div class="section"><div class="section-h"><h3>Projects</h3>${totalRow ? `<span class="link">${h(totalRow.totalActive)} active · ${totalRow.utilisationPct}%</span>` : ''}</div>
-        ${projects.map(p => {
-          const us = byProj[p.project] || [], pc = counts(us), n = us.length || 1;
-          return `<button class="card proj" data-project="${h(p.project)}">
-            <div class="proj-top"><div class="proj-name">${h(p.project)}</div><div class="proj-util num">${p.utilisationPct}%<small>util.</small></div></div>
-            <div class="proj-bar">${mixKeys.map(k => `<span style="width:${(pc[k] / n * 100).toFixed(2)}%;background:${COLORS[k]}"></span>`).join('')}</div>
-            <div class="proj-meta"><span><b>${h(p.totalActive)}</b> active</span><span><b>${h(p.rfrOpen)}</b> RFR open</span><span><b>${h(p.maintenance)}</b> maint.</span><span><b>${h(p['24hRest'] || p.h24Rest || '0')}</b> 24H rest</span></div>
-          </button>`;
-        }).join('')}
-      </div>
-      <div class="section"><div class="section-h"><h3>Needs attention</h3></div>${att || '<div class="empty">Nothing flagged</div>'}</div>
-      <div style="height:12px"></div>`;
+      ${us.length ? `<div class="section"><div class="card stat-card">
+        <button class="donut" data-dst="all" aria-label="All units"><svg viewBox="0 0 120 120">${arcs}</svg><div><b class="cnt">${pct(us.length - c.garage, n)}%</b><span>Availability</span></div></button>
+        <div class="lgs">${legend}</div>
+        <div class="sub"><b>${us.length}</b> <span>${o.type === 'Truck' ? 'trucks' : o.type === 'Trailer' ? 'trailers' : 'units'}</span>${prev ? '<span> · change since the end of yesterday</span>' : ''}</div>
+      </div></div>
+      <div class="section"><div class="figs">${figs}</div></div>
+      ${trendCard(tr)}
+      ${todayCard(tr)}
+      <div id="stuckBox">${stuckCard(us)}</div>
+      ${o.project === 'all' ? projCard(us) : ''}` : '<div class="empty">No units match</div>'}
+      <div style="height:16px"></div>`;
   }
-  function titleCase(s) {
-    return String(s).toLowerCase().replace(/\b([a-z])/g, m => m.toUpperCase()).replace(/\bRfr\b/g, 'RFR').replace(/\b24h\b/gi, '24H').replace(/\(trucks\)/i, '(trucks)');
+
+  // --- 14-day chart: drag or tap to read any day
+  function trendCard(tr) {
+    if (!tr) return S.ov.project !== 'all' && S.data.trend ? '<div class="section"><div class="card hint pad14">The 14-day history covers the whole fleet. Choose “All projects” to see it.</div></div>' : '';
+    const m = METRICS[S.ov.metric];
+    return `<div class="section"><div class="section-h"><h3>Last 14 days</h3></div><div class="card chart-card">
+      <div class="chips in">${Object.keys(METRICS).map(k => `<button class="chip ${S.ov.metric === k ? 'on' : ''}" data-om="${k}">${METRICS[k].label}</button>`).join('')}</div>
+      <div class="read"><b id="tVal"></b><span id="tDay"></span></div>
+      ${lineChart(tr, m)}
+      <details class="fold tbl"><summary>Show as a table</summary><table><thead><tr><th>Day</th>${Object.keys(METRICS).map(k => `<th>${METRICS[k].label}</th>`).join('')}</tr></thead><tbody>
+        ${tr.slice().reverse().map(x => `<tr><td>${h(dLabel(x.d))}</td>${Object.keys(METRICS).map(k => `<td>${METRICS[k].f(x.n)}${METRICS[k].unit}</td>`).join('')}</tr>`).join('')}</tbody></table></details>
+    </div></div>`;
+  }
+  const CH = { w: 340, h: 150, l: 30, r: 12, t: 10, b: 22 };
+  function lineChart(tr, m) {
+    const v = tr.map(x => m.f(x.n)), lo0 = Math.min(...v), hi0 = Math.max(...v), span = Math.max(hi0 - lo0, m.unit ? 2 : 4);
+    const st = [1, 2, 5, 10, 20, 50, 100].find(s => span / s <= 4) || 200, lo = Math.max(0, Math.floor((lo0 - span * 0.1) / st) * st), hi = Math.min(m.unit ? 100 : 1e9, Math.ceil((hi0 + span * 0.1) / st) * st) || st;
+    const X = i => CH.l + i * (CH.w - CH.l - CH.r) / (tr.length - 1), Y = a => CH.t + (hi - a) / (hi - lo || 1) * (CH.h - CH.t - CH.b);
+    const grid = []; for (let g = lo; g <= hi + 0.001; g += st) grid.push(`<line x1="${CH.l}" x2="${CH.w - CH.r}" y1="${Y(g).toFixed(1)}" y2="${Y(g).toFixed(1)}"/><text x="${CH.l - 5}" y="${(Y(g) + 3.5).toFixed(1)}" text-anchor="end">${g}</text>`);
+    const pts = v.map((a, i) => X(i).toFixed(1) + ',' + Y(a).toFixed(1)), day = i => new Date(tr[i].d + 'T12:00:00').getDate();
+    return `<svg class="line" id="tSvg" viewBox="0 0 ${CH.w} ${CH.h}" role="img" aria-label="${m.label}" tabindex="0"><g class="grid">${grid.join('')}</g>
+      <g class="days">${tr.map((x, i) => (tr.length - 1 - i) % 2 ? '' : `<text x="${X(i).toFixed(1)}" y="${CH.h - 6}" text-anchor="middle">${day(i)}</text>`).join('')}</g>
+      <polygon class="wash" points="${X(0)},${Y(lo)} ${pts.join(' ')} ${X(v.length - 1)},${Y(lo)}"/><polyline class="ln" points="${pts.join(' ')}"/>
+      <line class="cross" id="tX" y1="${CH.t}" y2="${CH.h - CH.b}"/><circle class="dot" id="tDot" r="5"/></svg>`;
+  }
+  function bindTrend() {
+    const svg = $('#tSvg'), tr = ovTrend(); if (!svg || !tr) return;
+    const m = METRICS[S.ov.metric], pts = $('.ln', svg).getAttribute('points').split(' ').map(p => p.split(',').map(Number));
+    let cur = -1;
+    const show = i => {
+      i = Math.max(0, Math.min(tr.length - 1, i)); if (i === cur) return; if (cur >= 0) buzz(3); cur = i;
+      const v = m.f(tr[i].n), p = i ? m.f(tr[i - 1].n) : null;
+      $('#tVal').innerHTML = v + m.unit + ' ' + delta(v, p, m.up, m.unit); $('#tDay').textContent = i === tr.length - 1 ? 'Now' : dLabel(tr[i].d);
+      $('#tX').setAttribute('x1', pts[i][0]); $('#tX').setAttribute('x2', pts[i][0]); $('#tDot').setAttribute('cx', pts[i][0]); $('#tDot').setAttribute('cy', pts[i][1]);
+    };
+    const at = e => { const r = svg.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * CH.w; show(Math.round((x - CH.l) / ((CH.w - CH.l - CH.r) / (tr.length - 1)))); };
+    svg.onpointerdown = at; svg.onpointermove = e => { if (e.pointerType === 'mouse' || e.buttons) at(e); };
+    svg.onkeydown = e => { if (e.key === 'ArrowLeft') show(cur - 1); if (e.key === 'ArrowRight') show(cur + 1); };
+    show(tr.length - 1);
+  }
+
+  // --- what happened today
+  function todayCard(tr) {
+    if (!tr) return '';
+    const a = tr[tr.length - 1].ev, b = tr[tr.length - 2].ev, mx = Math.max(1, ...a, ...b);
+    return `<div class="section"><div class="section-h"><h3>Today so far</h3><span class="key"><i></i>Today<i class="y"></i>All of yesterday</span></div><div class="card today">
+      ${[[0, 'trip', 'Started a trip'], [3, 'idle', 'Went idle'], [2, 'garage', 'Went to garage'], [1, 'rfr', 'RFR opened']].map(([i, k, l]) => `<div class="tb"><span>${l}</span><div><i style="width:${(a[i] / mx * 100).toFixed(1)}%;background:${COLORS[k]}"></i><i class="y" style="width:${(b[i] / mx * 100).toFixed(1)}%"></i></div><b>${a[i]}</b><small>${b[i]}</small></div>`).join('')}
+    </div></div>`;
+  }
+
+  // --- trucks that are stuck: how long, which ones, where
+  const BUCKETS = [[0, 1, 'Under 1'], [1, 3, '1–3'], [3, 7, '3–7'], [7, 14, '7–14'], [14, 1e9, '14+']];
+  function stuckSet(us) {
+    const k = S.ov.stuck, days = k === 'garage' ? garageDays : idleDays;
+    const l = us.filter(u => u.statusKey === k).map(u => ({ u: u, d: days(u) })).sort((a, b) => b.d - a.d);
+    return { k: k, l: l, b: BUCKETS.map(([a, z]) => l.filter(x => x.d >= a && x.d < z)) };
+  }
+  const daysTxt = d => d < 1 ? (Math.round(d * 24) || 1) + ' h' : Math.round(d) + (Math.round(d) === 1 ? ' day' : ' days');
+  function stuckCard(us) {
+    const s = stuckSet(us), mx = Math.max(1, ...s.b.map(x => x.length)), col = COLORS[s.k];
+    const loc = {}; if (s.k === 'garage') s.l.forEach(x => { const g = x.u.garageLocation || '—'; (loc[g] = loc[g] || []).push(x.u); });
+    const locs = Object.keys(loc).sort((a, b) => loc[b].length - loc[a].length), lm = locs.length ? loc[locs[0]].length : 1;
+    const tabs = [['garage', 'In garage'], ['idle', 'Idle'], ['rfr', 'RFR on the road']];
+    return `<div class="section"><div class="section-h"><h3>Needs attention</h3></div><div class="card stuck">
+      <div class="seg" style="--n:3;--i:${tabs.findIndex(t => t[0] === s.k)}"><span class="seg-ind"></span>${tabs.map(([k, l]) => `<button data-os="${k}" class="${s.k === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      ${s.l.length ? `<div class="lbl">How many days</div>
+      <div class="cols">${s.b.map((x, i) => `<button data-ob="${i}" ${x.length ? '' : 'disabled'}><b>${x.length || ''}</b><i style="height:${(x.length / mx * 64).toFixed(0)}px;background:${col}"></i><span dir="ltr">${BUCKETS[i][2]}</span></button>`).join('')}</div>
+      <div class="lbl">Longest</div>
+      ${s.l.slice(0, 5).map(({ u, d }) => `<button class="att-row" data-unit="${h(u.unit)}"><div class="att-unit">${h(u.unit)}</div>
+        <div><div class="att-sub ar no-tr">${h((s.k === 'garage' && u.garageLocation) || u.driver || '')}</div><div class="att-sub">${h((u.issues || [])[0] && s.k !== 'idle' ? u.issues[0] : u.projectBase || 'No project')}</div></div><div class="att-val">${daysTxt(d)}</div></button>`).join('')}
+      ${s.l.length > 5 ? `<button class="link see" data-ob="all">See all ${s.l.length}</button>` : ''}
+      ${locs.length > 1 ? `<div class="lbl">Where they are</div><div class="hb">${locs.slice(0, 6).map(g => `<button data-ol="${h(g)}"><span class="ar no-tr">${g === '—' ? 'Not set' : h(g)}</span><div><i style="width:${(loc[g].length / lm * 100).toFixed(1)}%;background:${col}"></i></div><b>${loc[g].length}</b></button>`).join('')}</div>` : ''}`
+        : '<div class="empty" style="padding:26px">Nothing here right now</div>'}
+    </div></div>`;
+  }
+
+  // --- projects
+  function projCard(us) {
+    const by = {}; us.forEach(u => { const p = u.projectBase || '—'; (by[p] = by[p] || []).push(u); });
+    const rows = Object.keys(by).map(p => { const c = counts(by[p]); return { p: p, n: by[p].length, c: c, w: c.trip + c.rfr, bad: c.garage + c.idle }; });
+    const f = { size: (a, b) => b.n - a.n, bad: (a, b) => b.bad - a.bad || b.n - a.n, util: (a, b) => a.w / a.n - b.w / b.n || b.n - a.n }[S.ov.sort];
+    rows.sort((a, b) => (a.p === '—') - (b.p === '—') || f(a, b));
+    return `<div class="section"><div class="section-h"><h3>Projects</h3></div><div class="card pj">
+      <div class="chips in">${[['size', 'Biggest'], ['bad', 'Most not working'], ['util', 'Lowest utilisation']].map(([k, l]) => `<button class="chip ${S.ov.sort === k ? 'on' : ''}" data-op="${k}">${l}</button>`).join('')}</div>
+      ${rows.map(r => `<button class="pj-row" data-project="${h(r.p)}"><div class="pj-t"><b>${r.p === '—' ? 'No project' : h(r.p)}</b><span>${r.w} of ${r.n} working</span><em>${Math.round(r.w / r.n * 100)}%</em></div>
+        <div class="pj-bar">${KEYS5.filter(k => r.c[k]).map(k => `<i style="flex:${r.c[k]};background:${COLORS[k]}"></i>`).join('')}</div>
+        ${r.bad || r.c.rfr ? `<div class="pj-b">${[['garage', 'in garage'], ['idle', 'idle'], ['rfr', 'RFR open'], ['service', 'service']].filter(x => r.c[x[0]]).map(x => `<span><i style="background:${COLORS[x[0]]}"></i>${r.c[x[0]]} ${x[1]}</span>`).join('')}</div>` : ''}</button>`).join('')}
+    </div></div>`;
+  }
+
+  // A list of trucks behind any number on the dashboard
+  function openList(title, units) {
+    if (!units.length) return toast('Nothing here right now');
+    const m = document.createElement('div'); m.className = 'menu';
+    m.innerHTML = `<div class="menu-panel ulist"><div class="ul-h"><b>${title}</b><span>${units.length}</span><button class="icon-btn" aria-label="Close">×</button></div><div class="ul-b">${units.slice(0, 150).map(unitCard).join('')}</div></div>`;
+    m.onclick = e => { if (e.target === m || e.target.closest('.icon-btn')) m.remove(); };
+    m.querySelectorAll('[data-unit]').forEach(b => b.onclick = () => { m.remove(); openUnit(b.dataset.unit); });
+    document.body.appendChild(m);
+  }
+  function bindOverview() {
+    const o = S.ov, again = () => { render.keepScroll = true; render(); };
+    const go = (status, project) => { S.f = { q: '', status: status, type: o.type, project: project }; if (o.type === 'all') S.f.type = 'Truck'; S.limit = 80; setTab('units'); };
+    app.querySelectorAll('[data-ot]').forEach(b => b.onclick = () => { o.type = b.dataset.ot; store.set('ovType', o.type); buzz(5); again(); });
+    const pj = $('#ovProj'); if (pj) pj.onchange = () => { o.project = pj.value; pj.blur(); again(); };
+    app.querySelectorAll('[data-om]').forEach(b => b.onclick = () => { o.metric = b.dataset.om; again(); });
+    app.querySelectorAll('[data-op]').forEach(b => b.onclick = () => { o.sort = b.dataset.op; again(); });
+    app.querySelectorAll('main [data-project]').forEach(b => b.onclick = () => go('all', b.dataset.project));
+    const us = ovUnits(), ofK = k => us.filter(u => u.statusKey === k);
+    app.querySelectorAll('[data-dst]').forEach(b => b.onclick = () => { const k = b.dataset.dst; o.type === 'all' ? openList(k === 'all' ? 'All units' : statusOf(k).label, k === 'all' ? us : ofK(k)) : go(k, o.project); });
+    const long = (l, f) => l.slice().sort((a, b) => f(b) - f(a));
+    const F = { working: ['Working now', () => us.filter(u => u.statusKey === 'trip' || u.statusKey === 'rfr')], garage: ['In garage', () => long(ofK('garage'), garageDays)], rfr: ['With an open RFR', () => us.filter(u => u.latestOpenRfr)],
+      idle3: ['Idle over 3 days', () => long(ofK('idle').filter(u => idleDays(u) > 3), idleDays)], rest: ['On 24H rest', () => us.filter(u => u.rest)], avg: ['In garage', () => long(ofK('garage'), garageDays)] };
+    app.querySelectorAll('[data-fig]').forEach(b => b.onclick = () => { const f = F[b.dataset.fig]; openList(f[0], f[1]()); });
+    bindTrend(); bindStuck();
+  }
+  function bindStuck() {
+    const box = $('#stuckBox'); if (!box) return;
+    const us = ovUnits();
+    box.querySelectorAll('[data-os]').forEach(b => b.onclick = () => { S.ov.stuck = b.dataset.os; buzz(5); box.innerHTML = stuckCard(us); bindStuck(); });
+    box.querySelectorAll('[data-unit]').forEach(b => b.onclick = () => openUnit(b.dataset.unit));
+    box.querySelectorAll('[data-ob]').forEach(b => b.onclick = () => { const s = stuckSet(us), i = b.dataset.ob; openList(statusOf(s.k).label, (i === 'all' ? s.l : s.b[+i]).map(x => x.u)); });
+    box.querySelectorAll('[data-ol]').forEach(b => b.onclick = () => openList('In garage', stuckSet(us).l.map(x => x.u).filter(u => (u.garageLocation || '—') === b.dataset.ol)));
   }
   function installBanner() {
     if (isStandalone() || store.get('installDismissed', false)) return '';
@@ -543,7 +719,7 @@
         ${notes ? `<span class="tag tnote">${notes} note${notes > 1 ? 's' : ''}</span>` : ''}
         <span class="muted" style="margin-left:auto">${h(u.timeInStatus)}</span>
       </div>
-      ${u.statusKey === 'garage' && u.garageLocation ? `<div class="unit-line"><span class="muted">${h(u.daysInGarage)} days in garage ·</span><span class="muted ar">${h(u.garageLocation)}</span></div>` : ''}
+      ${u.statusKey === 'garage' && u.garageLocation ? `<div class="unit-line">${u.daysInGarage ? `<span class="muted">${h(u.daysInGarage)} days in garage ·</span>` : ''}<span class="muted ar">${h(u.garageLocation)}</span></div>` : ''}
       ${(u.issues || []).length && (u.statusKey === 'garage' || u.statusKey === 'rfr') ? `<div class="unit-line why"><span class="ar no-tr">${h(u.issues.slice(0, 2).join('، '))}</span>${u.issues.length > 2 ? `<em>+${u.issues.length - 2}</em>` : ''}</div>` : ''}
     </button>`;
   }
@@ -586,7 +762,7 @@
     return `<div class="sticky"><div class="page-title">Alerts ${items.length ? '<button class="link" id="clearInbox">Clear all</button>' : '<small>0 for you</small>'}</div>
       <div class="chips">${FEED_FILTERS.map(([k, l]) => `<button class="chip ${S.feedFilter === k ? 'on' : ''}" data-ff="${k}">${l}</button>`).join('')}</div></div>
       ${groups.map(g => `<div class="day">${h(g.k)}</div><div class="card group">${g.items.map(e => `
-        <button class="ev ${e.id > seen ? 'new' : ''} ${e.kind === 'broadcast' ? 'bc' : ''}" ${e.unit ? `data-unit="${h(e.unit)}"` : ''}>
+        <button class="ev ${e.id > seen ? 'new' : ''} ${e.kind === 'broadcast' ? 'bc' : ''}" ${e.unit ? `data-unit="${h(e.unit)}"` : e.kind === 'join' ? 'data-joins' : ''}>
           <div class="ev-time">${hhmm(e.ts || e.id)}</div>
           <div><div class="ev-title">${e.kind === 'broadcast' ? `<span class="bc-ico">${ICON.mega}</span>` : ''}${h(e.title)}</div>
             ${e.from ? `<div class="ev-flow">${pill(statusKeyOf(e.from), statusOf(statusKeyOf(e.from)).short)}<span class="arrow">→</span>${pill(e.toKey, statusOf(e.toKey).short)}</div>` : ''}
@@ -610,7 +786,9 @@
     if (r === 'Operation') return base + ', plus trucks going Idle, or In Garage / RFR Open at الجراج.';
     if (r === 'Manager' || r === 'Section Head' || r === 'Owner') return base + ', plus the trucks and projects you choose in Settings.';
     if (r === 'VHO') return base + ', follow-ups assigned to you, plus the trucks you watch in Settings.';
-    return base + '.';
+    const p = perms();   // a custom role
+    return ['You get: trucks with a follow-up', 'follow-ups assigned to you', p.projAlerts && 'your projects', p.opsAlerts && 'idle trucks and trucks at the garage',
+      p.canWatch && 'trucks you watch', p.canWatchProjects && 'projects you follow'].filter(Boolean).join(' · ');
   }
   function viewAlerts() {
     if (S.feedFilter === 'me') return viewInbox();
@@ -1114,8 +1292,7 @@
     app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => setTab(b.dataset.tab));
     const rb = $('#refreshBtn'); if (rb) rb.onclick = () => loadAll(false);
     const ub = $('#userBtn'); if (ub) ub.onclick = () => setTab('settings');
-    app.querySelectorAll('[data-status]').forEach(b => b.onclick = () => { S.f = { q: '', status: b.dataset.status, type: 'Truck', project: 'all' }; S.limit = 80; setTab('units'); });
-    app.querySelectorAll('[data-project]').forEach(b => b.onclick = () => { S.f = { q: '', status: 'all', type: 'Truck', project: b.dataset.project }; S.limit = 80; setTab('units'); });
+    if (S.tab === 'overview') bindOverview();
     app.querySelectorAll('main [data-unit]').forEach(b => b.onclick = () => openUnit(b.dataset.unit));
     app.querySelectorAll('[data-fs]').forEach(b => b.onclick = () => { S.f.status = b.dataset.fs; S.limit = 80; render.keepScroll = false; render(); });
     app.querySelectorAll('[data-ft]').forEach(b => b.onclick = () => { S.f.type = b.dataset.ft; S.limit = 80; render(); });
@@ -1126,6 +1303,7 @@
     const more = $('#moreBtn'); if (more) more.onclick = () => { S.limit += 80; refreshUnitList(); bindList(); };
     const ib = $('#installBtn'); if (ib) ib.onclick = async () => { S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; render(); };
     const ix = $('#installX'); if (ix) ix.onclick = () => { store.set('installDismissed', true); render(); };
+    app.querySelectorAll('[data-joins]').forEach(b => b.onclick = () => { S.adm.sec = 'users'; setTab('admin'); });
     const ci = $('#clearInbox');
     if (ci) ci.onclick = async () => {
       if (!confirm('Clear all your notifications?')) return;
@@ -1136,70 +1314,68 @@
   function bindList() { app.querySelectorAll('#unitList [data-unit]').forEach(b => b.onclick = () => openUnit(b.dataset.unit)); }
 
   /* ---------------- users (Owner) ---------------- */
-  const ROLE_HELP = {
+  const ROLE_HELP0 = {
     'Manager': 'Notes and follow-ups · watches chosen trucks',
     'Section Head': 'Notes · watches chosen trucks',
     'Supervisor': 'Notes on own projects · notified about own projects',
     'Operation': 'Notified about Idle trucks and trucks at الجراج',
     'VHO': 'Notes · watches chosen trucks · no project notifications',
   };
+  // Everything a role can do, as the Owner sees it in Admin → Roles
+  const ROLE_OPTS = [
+    ['followup', 'Add and close follow-ups', 'A follow-up alerts everyone about that truck'],
+    ['watch', 'Watch trucks', 'Chooses trucks and gets their changes'],
+    ['watchProjects', 'Follow projects', 'Chooses projects and gets their changes'],
+    ['timeAlerts', 'Time alerts', 'Told when a truck is stuck too long'],
+    ['projAlerts', 'Alerts for assigned projects', 'Every change in the projects you give the person'],
+    ['ops', 'Idle and garage alerts', 'Trucks going idle, or at the garage with an open RFR'],
+  ];
+  const NOTE_OPTS = [['none', 'No notes'], ['projects', 'Own projects'], ['all', 'All trucks']];
+  const roleList = () => S.adm.roles || Object.keys(ROLE_HELP0).map(n => ({ name: n, builtin: true, note: n === 'Supervisor' ? 'projects' : 'none', projAlerts: n === 'Supervisor' }));
+  const roleHelp = r => !r ? '' : ROLE_HELP0[r.name] || [r.note === 'all' ? 'Notes on all trucks' : r.note === 'projects' ? 'Notes on own projects' : ''].concat(ROLE_OPTS.filter(o => r[o[0]]).map(o => o[1])).filter(Boolean).join(' · ') || 'Can only look';
+  const needsProjects = r => !!r && (r.note === 'projects' || !!r.projAlerts);
+  const roleOrder = name => { const i = roleList().findIndex(r => r.name === name); return i < 0 ? 99 : i; };
+  const roleTag = name => `<span class="role-tag dark">${h(name)}</span>`;
   let usersCache = [];
-  async function openUsers() {
-    sheet.dataset.unit = '';
-    sheet.innerHTML = `<div class="sh-head"><div class="sh-nav"><button class="icon-btn" id="uBack" aria-label="Back">${ICON.back}</button></div>
-      <div class="sh-title"><h2>Users</h2><span>Owner only</span></div></div>
-      <div class="sh-wrap"><div class="section"><button class="btn" id="uAdd" style="width:100%">+ Add user</button></div>
-      <div class="section"><div class="card" id="uList"><div class="loading">Loading users…</div></div></div>
-      <div style="height:calc(30px + var(--safe-b))"></div></div>`;
-    sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); sheet.scrollTop = 0;
-    document.body.style.overflow = 'hidden';
-    history.pushState({ unit: '__users' }, '', '#users');
-    $('#uBack').onclick = () => history.back();
-    $('#uAdd').onclick = () => editUser(null);
-    try { usersCache = (await api('users')).data; renderUsers(); }
-    catch (e) { $('#uList').innerHTML = `<div class="empty">${h(e.message)}</div>`; }
-  }
-  function renderUsers() {
-    const box = $('#uList'); if (!box) return;
-    const order = { Owner: 0, Manager: 1, 'Section Head': 2, Supervisor: 3, Operation: 4, VHO: 5 };
-    const list = usersCache.slice().sort((a, b) => (order[a.role] - order[b.role]) || String(a.name).localeCompare(b.name));
-    box.innerHTML = list.map(u => `<button class="urow" data-edit="${h(u.email)}">
-        <div class="avatar sm">${h((u.name || u.email).split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase())}</div>
-        <div class="urow-main"><b>${h(u.name || u.email)}</b><span>${h(u.email)}</span>
-          ${u.projects && u.projects.length ? `<span>${h(u.projects.join(' · '))}</span>` : ''}</div>
-        <div class="urow-side"><span class="role-tag dark">${h(u.role)}</span><small>${u.devices ? u.devices + ' phone' + (u.devices > 1 ? 's' : '') : 'no phone'}</small></div>
-      </button>`).join('');
-    box.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => editUser(usersCache.find(u => u.email === b.dataset.edit)));
-  }
-  function usersChanged() { S.adm.users = usersCache; S.adm.audit = null; renderUsers(); if (S.tab === 'admin') { admPaint(); loadAdmin(); } }
-  function editUser(u) {
-    const isNew = !u; u = u || { email: '', name: '', role: 'Operation', projects: [] };
+  function setAdmin(d) { const A = S.adm; A.users = usersCache = d.users; A.joins = d.joins; A.roles = d.roles; A.audit = null; S.joins = d.joins.filter(j => j.status === 'pending').length;
+    const t = $('[data-tab="admin"]'); if (t) { const b = $('.badge', t); if (b) b.remove(); if (S.joins) t.insertAdjacentHTML('beforeend', `<span class="badge">${S.joins}</span>`); } }
+  function usersChanged() { S.adm.users = usersCache; S.adm.audit = null; if (S.tab === 'admin') { admPaint(); loadAdmin(); } }
+  function editUser(u, join) {
+    const isNew = !u || !!join; u = u || { email: '', name: '', role: 'Operation', projects: [] };
     const owner = u.role === 'Owner';
     const projects = Array.from(new Set(S.data.units.map(x => x.projectBase).filter(Boolean))).sort();
     const m = document.createElement('div'); m.className = 'menu';
     m.innerHTML = `<div class="menu-panel uform">
-      <b style="font-size:18px">${isNew ? 'Add user' : 'Edit user'}</b>
-      <label>Company email<input id="fEmail" type="email" value="${h(u.email)}" ${isNew ? '' : 'disabled'} placeholder="name@relianceroms.com" autocomplete="off"></label>
+      <b style="font-size:18px">${join ? 'Approve request' : isNew ? 'Add user' : 'Edit user'}</b>
+      ${join && !/@relianceroms\.com$/i.test(u.email) ? '<div class="warn-box">This is not a company email. Approve it only if you know this person.</div>' : ''}
+      <label>Company email<input id="fEmail" type="email" value="${h(u.email)}" ${isNew && !join ? '' : 'disabled'} placeholder="name@relianceroms.com" autocomplete="off"></label>
       <label>Name<input id="fName" value="${h(u.name || '')}" placeholder="Full name"></label>
       ${owner ? '<div class="hint">The Owner has full access and can’t be changed.</div>' : `
-      <label>Role<select id="fRole">${['Manager', 'Section Head', 'Supervisor', 'Operation', 'VHO'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+      <label>Role<select id="fRole">${join ? '<option value="">Choose a role…</option>' : ''}${roleList().filter(r => r.name !== 'Owner').map(r => `<option value="${h(r.name)}" ${u.role === r.name ? 'selected' : ''}>${h(r.name)}</option>`).join('')}</select></label>
       <div class="hint" id="fRoleHelp"></div>
       <div id="fProj" class="proj-pick">${projects.map(p => `<label class="pchk"><input type="checkbox" value="${h(p)}" ${(u.projects || []).indexOf(p) >= 0 ? 'checked' : ''}>${h(p)}</label>`).join('')}</div>`}
       ${!isNew ? `<div class="uinfo"><span>Last seen <b>${h(ago(u.lastSeen))}</b></span><span>${h(u.device || 'Device unknown')}</span><span>Version <b>${h(u.version || 'old')}</b></span><span>${u.devices ? '🔔 Notifications on' : '🔕 Notifications off'}</span><span>${u.sessions || 0} signed-in phone${u.sessions === 1 ? '' : 's'}</span></div>` : ''}
-      <button class="btn" id="fSave">${isNew ? 'Add user' : 'Save'}</button>
+      <button class="btn ${join ? 'ok' : ''}" id="fSave">${join ? 'Approve and let them in' : isNew ? 'Add user' : 'Save'}</button>
       ${!isNew && !owner ? '<button class="btn ghost" id="fOut">Sign out of all phones</button>' : ''}
       ${!isNew && !owner ? '<button class="btn" style="background:#dc2626" id="fDel">Remove user</button>' : ''}
       <button class="btn ghost" id="fCancel">Cancel</button></div>`;
     document.body.appendChild(m);
     const role = $('#fRole', m), proj = $('#fProj', m), help = $('#fRoleHelp', m);
-    const sync = () => { if (!role) return; help.textContent = ROLE_HELP[role.value] || ''; proj.style.display = role.value === 'Supervisor' ? '' : 'none'; };
+    const sync = () => { if (!role) return; const r = roleList().find(x => x.name === role.value); help.textContent = roleHelp(r); help.style.display = r ? '' : 'none'; proj.style.display = needsProjects(r) ? '' : 'none'; };
     if (role) { role.onchange = sync; sync(); }
     m.onclick = e => { if (e.target === m) m.remove(); };
     $('#fCancel', m).onclick = () => m.remove();
     $('#fSave', m).onclick = async () => {
       const body = { email: $('#fEmail', m).value.trim(), name: $('#fName', m).value.trim(), role: role ? role.value : 'Owner',
         projects: proj ? Array.from(proj.querySelectorAll('input:checked')).map(i => i.value) : [] };
-      if (body.role === 'Supervisor' && !body.projects.length) return toast('Pick at least one project for the Supervisor');
+      if (!body.role) return toast('Choose a role first');
+      if (needsProjects(roleList().find(r => r.name === body.role)) && !body.projects.length) return toast('Pick at least one project for this role');
+      if (join) {
+        const b = $('#fSave', m); b.disabled = true;
+        try { setAdmin((await api('approveJoin', { user: body })).data); m.remove(); admPaint(false); loadAdmin(); toast((body.name || body.email) + ' can use ROMS Fleet now', true); }
+        catch (e) { b.disabled = false; toast(e.message); }
+        return;
+      }
       try { usersCache = (await api('saveUser', { user: body })).data; m.remove(); usersChanged(); toast(isNew ? 'User added' : 'Saved', true); }
       catch (e) { toast(e.message); }
     };
@@ -1218,29 +1394,29 @@
   }
 
   /* ---------------- Admin tab (Owner only) ---------------- */
-  const ADM_SECS = [['users', 'Users'], ['activity', 'Activity'], ['broadcast', 'Broadcast'], ['update', 'Update']];
+  const ADM_SECS = [['users', 'Users'], ['roles', 'Roles'], ['activity', 'Activity'], ['broadcast', 'Broadcast'], ['update', 'Update']];
   const AUD_FILTERS = [['all', 'All'], ['note', 'Notes'], ['followup', 'Follow-ups'], ['user', 'Users'], ['signin', 'Sign-ins'], ['admin', 'Admin']];
   function audType(a) {
     const s = a.action || '';
     if (/^Follow-up/.test(s)) return 'followup';
     if (/^Note/.test(s)) return 'note';
     if (/^Signed in/.test(s)) return 'signin';
-    if (/^User/.test(s)) return 'user';
+    if (/^(User|Access|Role)/.test(s)) return 'user';
     return 'admin';
   }
   const AUD_ICON = { note: '✎', followup: '✓', user: '👤', signin: '→', admin: '⚡' };
   const skel = n => Array.from({ length: n }, (_, i) => `<div class="skel-row" style="animation-delay:${i * 60}ms"><i class="skel c"></i><div><i class="skel w1"></i><i class="skel w2"></i></div></div>`).join('');
-  const ADM_ROLES = ['Owner', 'Manager', 'Section Head', 'Supervisor', 'Operation', 'VHO'];
 
   function viewAdmin() {
     const A = S.adm, i = ADM_SECS.findIndex(x => x[0] === A.sec);
     return `<div class="sticky"><div class="page-title">Admin <small>Owner only</small></div>
-      <div class="seg" style="--i:${i};--n:${ADM_SECS.length}"><span class="seg-ind"></span>${ADM_SECS.map(([k, l]) => `<button class="${A.sec === k ? 'on' : ''}" data-as="${k}">${l}</button>`).join('')}</div></div>
+      <div class="seg adm-seg" style="--i:${i};--n:${ADM_SECS.length}"><span class="seg-ind"></span>${ADM_SECS.map(([k, l]) => `<button class="${A.sec === k ? 'on' : ''}" data-as="${k}">${l}</button>`).join('')}</div></div>
       <div id="admBody" class="adm-body">${admBody()}</div><div style="height:20px"></div>`;
   }
   function admBody() {
     const A = S.adm;
     if (A.sec === 'users') return admUsers();
+    if (A.sec === 'roles') return admRoles();
     if (A.sec === 'activity') return admActivity();
     if (A.sec === 'broadcast') return admBroadcast();
     return admUpdate();
@@ -1253,7 +1429,7 @@
   }
   async function loadAdmin() {
     const A = S.adm, need = [];
-    if (!A.users && A.sec !== 'activity') need.push(api('users').then(r => { A.users = usersCache = r.data; }));
+    if (!A.users && A.sec !== 'activity') need.push(api('adminData').then(r => { const a = A.audit; setAdmin(r.data); A.audit = a; }));
     if (!A.audit && (A.sec === 'activity' || A.sec === 'broadcast' || A.sec === 'update')) need.push(api('audit', { limit: 400 }).then(r => { A.audit = r.data; }));
     if (!need.length) return bindAdmin();
     try { await Promise.all(need); } catch (e) { toast(e.message); }
@@ -1269,6 +1445,11 @@
       admPaint(true); loadAdmin();
     });
     const add = $('#admAdd'); if (add) add.onclick = () => editUser(null);
+    app.querySelectorAll('#admBody [data-jok]').forEach(b => b.onclick = () => { const j = A.joins.find(x => x.email === b.dataset.jok); if (j) editUser({ email: j.email, name: j.name, role: '', projects: [] }, j); });
+    app.querySelectorAll('#admBody [data-jno]').forEach(b => b.onclick = () => answerJoin('declineJoin', b.dataset.jno, 'Decline ' + b.dataset.jno + '?', 'Request declined'));
+    app.querySelectorAll('#admBody [data-jdel]').forEach(b => b.onclick = () => answerJoin('forgetJoin', b.dataset.jdel, 'Clear this request? They will be able to ask again.', 'Request cleared'));
+    app.querySelectorAll('#admBody [data-redit]').forEach(b => b.onclick = () => editRole(A.roles.find(r => r.name === b.dataset.redit)));
+    const ra = $('#roleAdd'); if (ra) ra.onclick = () => editRole(null);
     app.querySelectorAll('#admBody [data-uedit]').forEach(b => b.onclick = () => editUser((A.users || []).find(u => u.email === b.dataset.uedit)));
     app.querySelectorAll('#admBody [data-af]').forEach(b => b.onclick = () => { A.af = b.dataset.af; admPaint(false); });
     app.querySelectorAll('#admBody [data-aunit]').forEach(b => b.onclick = e => { e.stopPropagation(); openUnit(b.dataset.aunit); });
@@ -1284,6 +1465,69 @@
       $('#bcSend').onclick = sendBroadcast;
     }
     const fu = $('#forceBtn'); if (fu) fu.onclick = doForceUpdate;
+  }
+
+  // --- Access requests
+  async function answerJoin(action, email, ask, done) {
+    if (!confirm(ask)) return;
+    try { setAdmin((await api(action, { email: email })).data); admPaint(false); loadAdmin(); toast(done, true); } catch (e) { toast(e.message); }
+  }
+  const initials = n => h(String(n || '?').split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase());
+  function joinsHtml() {
+    const all = S.adm.joins || [], wait = all.filter(j => j.status === 'pending'), no = all.filter(j => j.status === 'declined');
+    const face = j => `<div class="avatar sm" style="${/^https:/.test(j.picture || '') ? `background-image:url('${h(j.picture)}')` : ''}">${/^https:/.test(j.picture || '') ? '' : initials(j.name)}</div>`;
+    const who = j => `<div class="urow-main"><b class="no-tr">${h(j.name)}</b><span class="no-tr">${h(j.email)}</span><span>Asked ${h(ago(j.t))}${/@relianceroms\.com$/i.test(j.email) ? '' : ' · <em class="ext">not a company email</em>'}</span></div>`;
+    return (wait.length ? `<div class="section"><div class="section-h"><h3>Access requests</h3><span class="miss-n">${wait.length}</span></div><div class="card join-card">
+      ${wait.map(j => `<div class="join">${face(j)}${who(j)}<div class="join-btns"><button class="btn small ghost" data-jno="${h(j.email)}">Decline</button><button class="btn small ok" data-jok="${h(j.email)}">Approve</button></div></div>`).join('')}</div></div>` : '') +
+      (no.length ? `<div class="section"><details class="card fold"><summary>Declined requests <em>${no.length}</em></summary>${no.map(j => `<div class="join">${face(j)}${who(j)}<div class="join-btns"><button class="btn small ghost" data-jdel="${h(j.email)}">Clear</button><button class="btn small ok" data-jok="${h(j.email)}">Approve</button></div></div>`).join('')}</details></div>` : '');
+  }
+
+  // --- Roles
+  function admRoles() {
+    const roles = S.adm.roles;
+    if (!roles) return `<div class="section"><div class="card">${skel(6)}</div></div>`;
+    const row = r => `<${r.builtin ? 'div' : 'button'} class="role-row" ${r.builtin ? '' : `data-redit="${h(r.name)}"`}><div><b>${h(r.name)}</b><span>${r.name === 'Owner' ? 'Full access' : h(roleHelp(r))}</span></div><em>${r.count} ${r.count === 1 ? 'person' : 'people'}</em></${r.builtin ? 'div' : 'button'}>`;
+    const own = roles.filter(r => !r.builtin);
+    return `<div class="section"><button class="btn" id="roleAdd" style="width:100%">+ New role</button></div>
+      <div class="section"><div class="section-h"><h3>My roles</h3></div><div class="card">${own.map(row).join('') || '<div class="empty" style="padding:22px">No custom roles yet. Make one for a team that needs different alerts or rights.</div>'}</div></div>
+      <div class="section"><div class="section-h"><h3>Built-in roles</h3></div><div class="card">${roles.filter(r => r.builtin).map(row).join('')}</div>
+        <div class="hint" style="padding:8px 4px 0">Built-in roles can’t be changed. Start a new role from one of them instead.</div></div>`;
+  }
+  function editRole(r) {
+    const isNew = !r, v = Object.assign({ name: '', note: 'all' }, r || {});
+    const m = document.createElement('div'); m.className = 'menu';
+    const draw = () => {
+      m.innerHTML = `<div class="menu-panel uform">
+        <b style="font-size:18px">${isNew ? 'New role' : 'Edit role'}</b>
+        <label>Role name<input id="rName" maxlength="30" value="${h(v.name)}" placeholder="For example: Workshop" autocomplete="off"></label>
+        ${isNew ? `<div class="rl">Start from</div><div class="bc-types">${roleList().filter(x => x.name !== 'Owner').map(x => `<button class="chip" data-from="${h(x.name)}">${h(x.name)}</button>`).join('')}</div>` : ''}
+        <div class="rl">Notes on trucks</div>
+        <div class="seg" style="--n:3;--i:${NOTE_OPTS.findIndex(o => o[0] === v.note)}"><span class="seg-ind"></span>${NOTE_OPTS.map(o => `<button class="${v.note === o[0] ? 'on' : ''}" data-note="${o[0]}">${o[1]}</button>`).join('')}</div>
+        <div class="rl">Can do and gets</div>
+        <div class="ropts">${ROLE_OPTS.map(o => `<button class="ropt ${v[o[0]] ? 'on' : ''}" data-opt="${o[0]}" role="switch" aria-checked="${!!v[o[0]]}"><div><b>${o[1]}</b><span>${o[2]}</span></div><i class="sw"></i></button>`).join('')}</div>
+        <div class="hint">Everyone can see the fleet, truck pages and live GPS. Admin stays with the Owner.</div>
+        <button class="btn" id="rSave">${isNew ? 'Create role' : 'Save'}</button>
+        ${isNew ? '' : '<button class="btn" style="background:#dc2626" id="rDel">Delete role</button>'}
+        <button class="btn ghost" id="rCancel">Cancel</button></div>`;
+      const keep = fn => () => { const y = $('.menu-panel', m).scrollTop; v.name = $('#rName', m).value; fn(); draw(); $('.menu-panel', m).scrollTop = y; };
+      m.querySelectorAll('[data-from]').forEach(b => b.onclick = keep(() => { const f = roleList().find(x => x.name === b.dataset.from); v.note = f.note; ROLE_OPTS.forEach(o => { v[o[0]] = !!f[o[0]]; }); }));
+      m.querySelectorAll('[data-note]').forEach(b => b.onclick = keep(() => { v.note = b.dataset.note; if (v.note !== 'all') v.followup = false; }));
+      m.querySelectorAll('[data-opt]').forEach(b => b.onclick = keep(() => { const k = b.dataset.opt; v[k] = !v[k]; if (k === 'followup' && v[k]) v.note = 'all'; buzz(6); }));
+      $('#rCancel', m).onclick = () => m.remove();
+      $('#rSave', m).onclick = async () => {
+        v.name = $('#rName', m).value.trim(); if (!v.name) return toast('Give the role a name');
+        const b = $('#rSave', m); b.disabled = true;
+        try { setAdmin((await api('saveRole', { role: v, oldName: isNew ? '' : r.name })).data); m.remove(); admPaint(false); loadAdmin(); toast(isNew ? 'Role created. Give it to people in Users.' : 'Saved', true); }
+        catch (e) { b.disabled = false; toast(e.message); }
+      };
+      const d = $('#rDel', m);
+      if (d) d.onclick = async () => {
+        if (!confirm('Delete this role?')) return;
+        try { setAdmin((await api('deleteRole', { name: r.name })).data); m.remove(); admPaint(false); loadAdmin(); toast('Role deleted', true); } catch (e) { toast(e.message); }
+      };
+    };
+    m.onclick = e => { if (e.target === m) m.remove(); };
+    draw(); document.body.appendChild(m);
   }
 
   // --- Users
@@ -1302,10 +1546,9 @@
     const onNow = list.filter(u => now - u.lastSeen < 10 * 60000).length;
     const notif = list.filter(u => u.devices).length;
     const old = list.filter(u => String(u.version || '0') !== APP_V).length;
-    const order = { Owner: 0, Manager: 1, 'Section Head': 2, Supervisor: 3, Operation: 4, VHO: 5 };
-    const sorted = list.slice().sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0) || (order[a.role] - order[b.role]));
+    const sorted = list.slice().sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0) || (roleOrder(a.role) - roleOrder(b.role)));
     const dot = u => now - u.lastSeen < 10 * 60000 ? 'on' : u.lastSeen >= day.getTime() ? 'today' : '';
-    return `<div class="section"><div class="stats">
+    return `${joinsHtml()}<div class="section"><div class="stats">
         <div class="stat"><b class="num">${list.length}</b><span>Users</span></div>
         <div class="stat"><b class="num">${active}</b><span>Active today${onNow ? ` · <em>${onNow} now</em>` : ''}</span></div>
         <div class="stat"><b class="num">${notif}</b><span>Notifications on</span></div>
@@ -1376,7 +1619,7 @@
     const A = S.adm, t = A.bc;
     const projects = Array.from(new Set(S.data.units.map(x => x.projectBase).filter(Boolean))).sort();
     let pick = '';
-    if (t.type === 'role') pick = `<select id="bcVal"><option value="">Choose a role…</option>${ADM_ROLES.filter(r => r !== 'Owner').map(r => `<option value="${r}" ${t.value === r ? 'selected' : ''}>${r}</option>`).join('')}</select>`;
+    if (t.type === 'role') pick = `<select id="bcVal"><option value="">Choose a role…</option>${roleList().map(r => r.name).filter(r => r !== 'Owner').map(r => `<option value="${h(r)}" ${t.value === r ? 'selected' : ''}>${h(r)}</option>`).join('')}</select>`;
     if (t.type === 'project') pick = `<select id="bcVal"><option value="">Choose a project…</option>${projects.map(p => `<option value="${h(p)}" ${t.value === p ? 'selected' : ''}>${h(p)}</option>`).join('')}</select>`;
     if (t.type === 'user') pick = `<select id="bcVal"><option value="">Choose a person…</option>${(A.users || []).filter(u => u.email !== (S.user || {}).email).map(u => `<option value="${h(u.email)}" ${t.value === u.email ? 'selected' : ''}>${h(u.name || u.email)} · ${h(u.role)}</option>`).join('')}</select>`;
     const sent = (A.audit || []).filter(a => a.action === 'Broadcast sent').slice(0, 5);
@@ -1459,7 +1702,8 @@
   })();
 
   window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installEvt = e; if (S.tab === 'overview' && S.session) { render.keepScroll = true; render(); } });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && S.session) loadAll(true); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (S.session) loadAll(true); else checkPending(); });
+  setInterval(() => { if (!document.hidden) checkPending(); }, 10000);   // only does something while waiting for approval
   setInterval(() => { if (!document.hidden && S.session) loadAll(true); }, CFG.REFRESH_MS || 120000);
   window.addEventListener('online', () => { if (S.session) loadAll(true); else netBar('up'); });
   window.addEventListener('offline', () => netBar('down'));
@@ -1474,12 +1718,15 @@
     if (hp.get('session')) {
       S.session = hp.get('session'); store.set('session', S.session);
       history.replaceState(null, '', location.pathname);
+    } else if (hp.get('pending')) {   // iPhone sign-in page: request sent
+      setPending({ token: hp.get('pending'), email: hp.get('email') || '', name: hp.get('name') || '', status: hp.get('status') || 'pending' });
+      history.replaceState(null, '', location.pathname);
     } else if (hp.get('error')) {
       S.loginError = hp.get('error').replace(/^AUTH:\s*/, ''); history.replaceState(null, '', location.pathname);
     } else if (['overview', 'units', 'alerts', 'notes', 'settings', 'admin'].indexOf(hash) >= 0) S.tab = hash;
 
     if (!navigator.onLine) netBar('down');
-    if (!S.session) { renderLogin(); return hideBoot(); }
+    if (!S.session) { renderLogin(); checkPending(); return hideBoot(); }
     render();
     setTimeout(hideBoot, 5000); // never keep the loading screen longer than this
     loadAll(true).then(hideBoot);
