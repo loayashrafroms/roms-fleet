@@ -4,7 +4,7 @@
   const CFG = window.ROMS_CONFIG || {};
   const $ = (s, el) => (el || document).querySelector(s);
   const app = $('#app'), sheet = $('#sheet');
-  const APP_V = '19';   // keep in step with sw.js VERSION
+  const APP_V = '20';   // keep in step with sw.js VERSION
   const I18N = window.ROMS_I18N || { ar: false, tr: x => x };
   const LOC = I18N.ar ? 'ar-EG-u-nu-latn' : 'en-GB';
   const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1031,6 +1031,18 @@
 
   /* ---------------- unit sheet ---------------- */
   let unitDetail = null;
+  // Straight from SQL (fast). If that is slow or refuses, the usual server answers.
+  async function unitData(id) {
+    if (CFG.SQL_URL && !window.ROMS_MOCK) {
+      const stop = new AbortController(), t = setTimeout(() => stop.abort(), 4000);
+      try {
+        const r = await fetch(CFG.SQL_URL + '/rest/v1/rpc/app_unit', { method: 'POST', signal: stop.signal, headers: { 'Content-Type': 'application/json', apikey: CFG.SQL_KEY }, body: JSON.stringify({ s: S.session, u: id }) });
+        const d = r.ok ? await r.json() : null;
+        if (d && d.log) return d;
+      } catch (e) { /* use the server */ } finally { clearTimeout(t); }
+    }
+    return (await api('unit', { unit: id })).data;
+  }
   function openUnit(id) {
     const u = S.data.units.find(x => x.unit === id);
     sheet.dataset.unit = id;
@@ -1041,9 +1053,9 @@
     if (location.hash !== '#unit=' + encodeURIComponent(id)) history.pushState({ unit: id }, '', '#unit=' + encodeURIComponent(id));
     bindSheet();
     startGps(id);
-    api('unit', { unit: id }).then(j => {
+    unitData(id).then(d => {
       if (sheet.dataset.unit !== id) return;
-      unitDetail = j.data;
+      unitDetail = d;
       fillUnitExtras();
     }).catch(e => { const x = $('#uHist'); if (x) x.innerHTML = `<div class="empty">${h(e.message)}</div>`; });
   }
@@ -1431,6 +1443,7 @@
   }
   async function loadAdmin() {
     const A = S.adm, need = [];
+    bindAdmin();      // the tabs work while the lists are still loading
     if (A.sec === 'backup') { clearTimeout(A.bkT); if (!A.bk || A.bkBusy) need.push(api('backups').then(r => { A.bk = r.data || { list: [] }; })); }
     if (!A.users && A.sec !== 'activity' && A.sec !== 'backup') need.push(api('adminData').then(r => { const a = A.audit; setAdmin(r.data); A.audit = a; }));
     if (!A.audit && (A.sec === 'activity' || A.sec === 'broadcast' || A.sec === 'update')) need.push(api('audit', { limit: 400 }).then(r => { A.audit = r.data; }));
