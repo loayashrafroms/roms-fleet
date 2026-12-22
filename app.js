@@ -4,7 +4,7 @@
   const CFG = window.ROMS_CONFIG || {};
   const $ = (s, el) => (el || document).querySelector(s);
   const app = $('#app'), sheet = $('#sheet');
-  const APP_V = '18';   // keep in step with sw.js VERSION
+  const APP_V = '19';   // keep in step with sw.js VERSION
   const I18N = window.ROMS_I18N || { ar: false, tr: x => x };
   const LOC = I18N.ar ? 'ar-EG-u-nu-latn' : 'en-GB';
   const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -64,6 +64,7 @@
     notes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>',
     admin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 3v6c0 5-3.4 9.4-8 11-4.6-1.6-8-6-8-11V5z"/><path d="M9 12l2 2 4-4"/></svg>',
     mega: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v2a1 1 0 0 0 1 1h3l5 4V6L7 10H4a1 1 0 0 0-1 1z"/><path d="M16 9a3 3 0 0 1 0 6"/><path d="M18.5 6.5a7 7 0 0 1 0 11"/></svg>',
+    shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 3v5.5c0 4.6-3.1 8-7.5 9.5-4.4-1.5-7.5-4.9-7.5-9.5V6z"/><path d="M8.8 12l2.3 2.3 4.2-4.6"/></svg>',
     bolt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>',
     settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.4"/><circle cx="8" cy="17" r="2.4"/></svg>',
     check: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>',
@@ -1394,7 +1395,7 @@
   }
 
   /* ---------------- Admin tab (Owner only) ---------------- */
-  const ADM_SECS = [['users', 'Users'], ['roles', 'Roles'], ['activity', 'Activity'], ['broadcast', 'Broadcast'], ['update', 'Update']];
+  const ADM_SECS = [['users', 'Users'], ['roles', 'Roles'], ['activity', 'Activity'], ['broadcast', 'Broadcast'], ['backup', 'Backup'], ['update', 'Update']];
   const AUD_FILTERS = [['all', 'All'], ['note', 'Notes'], ['followup', 'Follow-ups'], ['user', 'Users'], ['signin', 'Sign-ins'], ['admin', 'Admin']];
   function audType(a) {
     const s = a.action || '';
@@ -1419,6 +1420,7 @@
     if (A.sec === 'roles') return admRoles();
     if (A.sec === 'activity') return admActivity();
     if (A.sec === 'broadcast') return admBroadcast();
+    if (A.sec === 'backup') return admBackup();
     return admUpdate();
   }
   function admPaint(fade) {
@@ -1429,11 +1431,18 @@
   }
   async function loadAdmin() {
     const A = S.adm, need = [];
-    if (!A.users && A.sec !== 'activity') need.push(api('adminData').then(r => { const a = A.audit; setAdmin(r.data); A.audit = a; }));
+    if (A.sec === 'backup') { clearTimeout(A.bkT); if (!A.bk || A.bkBusy) need.push(api('backups').then(r => { A.bk = r.data || { list: [] }; })); }
+    if (!A.users && A.sec !== 'activity' && A.sec !== 'backup') need.push(api('adminData').then(r => { const a = A.audit; setAdmin(r.data); A.audit = a; }));
     if (!A.audit && (A.sec === 'activity' || A.sec === 'broadcast' || A.sec === 'update')) need.push(api('audit', { limit: 400 }).then(r => { A.audit = r.data; }));
     if (!need.length) return bindAdmin();
     try { await Promise.all(need); } catch (e) { toast(e.message); }
-    if (S.tab === 'admin') admPaint(false);
+    if (S.tab !== 'admin') return;
+    admPaint(false);
+    if (A.sec === 'backup' && A.bk) {      // keep looking while one is being made
+      const was = A.bkBusy; A.bkBusy = bkRunning(A.bk);
+      if (A.bkBusy) A.bkT = setTimeout(() => { if (S.tab === 'admin' && A.sec === 'backup') loadAdmin(); }, 5000);
+      else if (was) { const x = A.bk.list[0]; admPaint(false); toast(x && x.status === 'ok' ? 'Backup saved' : 'The backup failed', x && x.status === 'ok'); }
+    }
   }
   function bindAdmin() {
     const A = S.adm;
@@ -1465,6 +1474,7 @@
       $('#bcSend').onclick = sendBroadcast;
     }
     const fu = $('#forceBtn'); if (fu) fu.onclick = doForceUpdate;
+    const bk = $('#bkBtn'); if (bk) bk.onclick = doBackup;
   }
 
   // --- Access requests
@@ -1664,6 +1674,28 @@
       </div></div>
       ${old.length ? `<div class="section"><div class="section-h"><h3>Not on v${APP_V} yet</h3></div><div class="card">${old.map(u => `<div class="urow" style="cursor:default"><div class="avatar sm">${h((u.name || u.email).split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase())}</div><div class="urow-main"><b>${h(u.name || u.email)}</b><span>${u.version ? 'v' + h(u.version) : 'Old version'} · seen ${h(ago(u.lastSeen))}</span></div><div class="urow-side"><span class="role-tag dark">${h(u.role)}</span></div></div>`).join('')}</div></div>` : ''}`;
   }
+  // --- Backup
+  const bkRunning = d => { const x = d && d.list && d.list[0]; return !!x && (x.status === 'asked' || x.status === 'running') && Number(d.now) - Number(x.ts) < 600000; };
+  const bkSize = b => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round((b || 0) / 1024)) + ' KB';
+  function admBackup() {
+    const d = S.adm.bk; if (!d) return `<div class="section"><div class="card">${skel(4)}</div></div>`;
+    const list = d.list || [], ok = list.find(x => x.status === 'ok'), busy = S.adm.bkBusy || bkRunning(d), late = !d.last_ok || Number(d.now) - Number(d.last_ok) > 30 * 3600000;
+    const NAME = { ok: 'Saved', failed: 'Failed', running: 'Working…', asked: 'Starting…' };
+    return `<div class="section"><div class="card upd-card">
+        <div class="upd-ico bk ${late ? 'late' : ''}">${ICON.shield}</div>
+        <h3>Backup</h3>
+        <p>Every night all data is saved to your private Google Drive folder as a Google Sheet, CSV files and an SQL file. The last 30 nights and one for every month are kept.</p>
+        <div class="upd-facts"><div><b class="${late ? 'warn' : ''}">${h(ago(Number(d.last_ok) || 0))}</b><span>Last backup</span></div><div><b>${ok ? Number(ok.rows).toLocaleString('en') : '0'}</b><span>Rows saved</span></div><div><b dir="ltr">${ok ? bkSize(ok.bytes) : "0 KB"}</b><span>Size</span></div></div>
+        <button class="btn upd-btn ${busy ? 'spin' : ''}" id="bkBtn" ${busy ? 'disabled' : ''}>${busy ? ICON.refresh : ICON.shield}<span>${busy ? 'Backing up…' : 'Back up now'}</span></button>
+        ${ok && /^https:\/\/drive\.google\.com\//.test(ok.url || '') ? `<a class="bk-open" href="${h(ok.url)}" target="_blank" rel="noopener">Open the last backup in Google Drive</a>` : ''}
+      </div></div>
+      ${list.length ? `<div class="section"><div class="section-h"><h3>Latest backups</h3></div><div class="card">${list.map(x => `<div class="urow" style="cursor:default"><i class="bk-dot ${h(x.status)}"></i><div class="urow-main"><b>${NAME[x.status] || ''}</b><span>${h(ago(Number(x.ts)))} · ${x.asked_by === 'Every night' ? 'Every night' : x.asked_by === 'Second try' ? 'Second try' : 'By hand'}</span>${x.status === 'failed' && x.detail ? `<span class="bk-err no-tr" dir="ltr">${h(x.detail)}</span>` : ''}</div>${x.status === 'ok' ? `<span class="bk-n">${Number(x.rows).toLocaleString('en')}</span>` : ''}</div>`).join('')}</div></div>` : ''}`;
+  }
+  async function doBackup() {
+    const A = S.adm; A.bkBusy = true; admPaint(false); buzz(8);
+    try { A.bk = (await api('backupNow')).data; } catch (e) { A.bkBusy = false; admPaint(false); return toast(e.message); }
+    A.bkT = setTimeout(loadAdmin, 5000);
+  }
   async function doForceUpdate() {
     if (!confirm('Make every phone reload the newest version of ROMS Fleet?')) return;
     const b = $('#forceBtn'); b.disabled = true; b.classList.add('spin');
@@ -1696,7 +1728,7 @@
       if (y0 == null) return; y0 = null;
       if (d < 68) return reset();
       ind.classList.add('back', 'spin'); ind.style.transform = 'translate(-50%, 64px)';
-      if (S.tab === 'admin') { S.adm.users = null; S.adm.audit = null; }
+      if (S.tab === 'admin') { S.adm.users = null; S.adm.audit = null; S.adm.bk = null; }
       loadAll(false).finally(() => { ind.classList.remove('spin'); reset(); if (S.tab === 'admin') loadAdmin(); });
     });
   })();
