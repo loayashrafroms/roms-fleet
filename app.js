@@ -4,7 +4,7 @@
   const CFG = window.ROMS_CONFIG || {};
   const $ = (s, el) => (el || document).querySelector(s);
   const app = $('#app'), sheet = $('#sheet');
-  const APP_V = '22';   // keep in step with sw.js VERSION
+  const APP_V = '23';   // keep in step with sw.js VERSION
   const I18N = window.ROMS_I18N || { ar: false, tr: x => x };
   const LOC = I18N.ar ? 'ar-EG-u-nu-latn' : 'en-GB';
   const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1138,6 +1138,7 @@
     const openCodes = s.rfrs.map(r => r.rfrCode).filter(Boolean), code = openCodes.join(', ') || String(u.latestOpenRfr || '').replace(/^RFR\s*/i, '');
     const faults = []; s.rfrs.forEach(r => (r.issues || []).forEach(i => { if (faults.indexOf(i.text) < 0) faults.push(i.text); }));
     if (!faults.length && code) (u.issues || []).forEach(t => faults.push(t));
+    const old = gpsOld(s.p), oc = old && old.bad ? '#b91c1c' : '#c2410c';
     const year = (S.data.rfrInfo || {}).year || String(new Date().getFullYear());
     const gd = garage ? Number(u.daysInGarage) || 0 : 0;      // the whole stay, also when the project changed meanwhile
     const cells = [['PROJECT', u.projectBase || 'No project'], ['SUPERVISOR', s.sup], ['DRIVER', u.driver || 'No driver'], garage ? ['GARAGE', u.garageLocation] : ['WORK ORDER', u.activeWo || 'None']];
@@ -1172,8 +1173,13 @@
     });
     y += rfrH;
     if (faultH) { g.fillStyle = '#fef2f2'; g.fillRect(0, y, W, faultH); put(g, 'FAULTS REPORTED' + (faults.length > 3 ? ' (3 of ' + faults.length + ')' : ''), 22, y + 22, 11, 600, '#b91c1c', 300); fl.forEach((f, i) => put(g, AR.test(f) ? f : '• ' + f, AR.test(f) ? W - 22 : 22, y + 44 + i * 22, 15, 500, '#0b1f3a', W - 44, AR.test(f) ? 'right' : 'left')); y += faultH; }
-    if (s.p) { await drawMap(g, s.p, 0, y, W, mapH, id_(s), s.p.speed > 3 ? '#16a34a' : '#475569'); y += mapH; }
-    if (s.p) {
+    if (s.p) { await drawMap(g, s.p, 0, y, W, mapH, id_(s), old ? oc : s.p.speed > 3 ? '#16a34a' : '#475569');
+      if (old) { g.font = '700 13px ' + SH_FONT; const t = old.text, w = g.measureText(t).width + 26; g.fillStyle = oc; rr(g, 14, y + 14, w, 28, 14); g.fill(); put(g, t, 14 + w / 2, y + 32.5, 13, 700, '#fff', w - 16, 'center'); }
+      y += mapH; }
+    if (old) {
+      g.fillStyle = old.bad ? '#fef2f2' : '#fff7ed'; g.fillRect(0, y, W, 62);
+      put(g, 'Last seen at ' + (s.place || s.p.lat.toFixed(5) + ', ' + s.p.lon.toFixed(5)), 22, y + 27, 15, 600, '#0b1f3a', W - 44); put(g, 'Signal from ' + gpsTime(s.p.time) + '. The truck may have moved since.', 22, y + 46, 12.5, 600, oc, W - 44);
+    } else if (s.p) {
       const st = s.p.speed > 3 ? 'Moving at ' + Math.round(s.p.speed) + ' km/h' : s.p.ign === 'on' ? 'Stopped, engine on' : 'Parked';
       put(g, s.place || s.p.lat.toFixed(5) + ', ' + s.p.lon.toFixed(5), 22, y + 27, 15, 600, '#0b1f3a', W - 44); put(g, st + ' · last GPS signal ' + gpsTime(s.p.time), 22, y + 46, 12.5, 400, '#64748b', W - 44);
     } else { put(g, 'Location not available', 22, y + 27, 15, 600, '#0b1f3a', W - 44); put(g, 'No GPS signal for this truck right now', 22, y + 46, 12.5, 400, '#64748b', W - 44); }
@@ -1187,13 +1193,13 @@
   function gpsTime(t) {
     const m = String(t || '').match(/^(\d{1,2}) ([A-Za-z]{3})[a-z]* (\d{4}) (\d{1,2}):(\d{2})/); if (!m) return to12(t);
     const n = new Date(), x = ((+m[4] % 12) || 12) + ':' + m[5] + (+m[4] < 12 ? ' AM' : ' PM');
-    return +m[1] === n.getDate() && MONTHS[m[2].toLowerCase()] === n.getMonth() ? x : m[1] + ' ' + m[2] + ', ' + x;
+    return +m[1] === n.getDate() && MONTHS[m[2].toLowerCase()] === n.getMonth() ? x : m[1] + ' ' + m[2] + (+m[3] === n.getFullYear() ? '' : ' ' + m[3]) + ', ' + x;
   }
   // Only what the image can't do (tap to call, tap to open) or doesn't show
   function shareText(s) {
     const l = [], c = lastChange(s.log);
     if (s.phones.length) l.push('📞 *Driver:* ' + s.phones.join(' · '));
-    if (s.p) l.push('📍 *Open in Maps:* https://maps.google.com/?q=' + s.p.lat.toFixed(6) + ',' + s.p.lon.toFixed(6));
+    if (s.p) l.push('📍 *' + (gpsOld(s.p) ? 'Last seen ' + gpsOld(s.p).ago : 'Open in Maps') + ':* https://maps.google.com/?q=' + s.p.lat.toFixed(6) + ',' + s.p.lon.toFixed(6));
     if (c) l.push('🕒 *Last change:* ' + c);
     return l.join('\n');
   }
@@ -1255,10 +1261,20 @@
     return leafletP;
   }
   const TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-  const truckIcon = p => L.divIcon({ className: 'gps-pin ' + (p.speed > 3 ? 'moving' : p.ign === 'on' ? 'on' : 'off'),
+  const truckIcon = p => L.divIcon({ className: 'gps-pin ' + (gpsOld(p) ? 'off' : p.speed > 3 ? 'moving' : p.ign === 'on' ? 'on' : 'off'),
     html: '<span></span>', iconSize: [22, 22], iconAnchor: [11, 11] });
+  // How old is a signal? null while it is under an hour, else { text, bad: over a day }
+  function gpsOld(p) {
+    const m = String((p && p.time) || '').match(/^(\d{1,2}) ([A-Za-z]{3})[a-z]* (\d{4}) (\d{1,2}):(\d{2})/); if (!m) return null;
+    const min = (Date.now() - new Date(+m[3], MONTHS[m[2].toLowerCase()], +m[1], +m[4], +m[5]).getTime()) / 60000; if (min < 60) return null;
+    const hr = Math.floor(min / 60), d = Math.floor(hr / 24), n = d ? d + (d === 1 ? ' day' : ' days') : hr + (hr === 1 ? ' hour' : ' hours');
+    return { bad: d > 0, ago: n + ' ago', text: d ? 'No GPS signal for ' + n : 'Old location, ' + n + ' ago' };
+  }
   function gpsText(p) {
     if (!p) return '';
+    const old = gpsOld(p);
+    if (old) return `<b class="${old.bad ? 'gps-dead' : 'gps-old'}">${old.text}</b>
+      <span class="muted">Last signal ${h(to12(p.time))}${p.via ? ' · via ' + h(p.via) : ''} · <span>may have moved since</span></span>`;
     const moving = p.speed > 3;
     return `${moving ? `<b class="gps-speed">${Math.round(p.speed)} km/h</b>` : `<b>${p.ign === 'on' ? 'Stopped · engine on' : 'Parked'}</b>`}
       <span class="muted">Last signal ${h(to12(p.time))}${p.via ? ' · via ' + h(p.via) : ''}${p.seen && Date.now() - p.seen > 120000 ? ` · <span class="gps-stale">live feed paused since ${h(hhmm(p.seen))}</span>` : ''}</span>`;
@@ -1295,7 +1311,7 @@
       if (info) info.innerHTML = `<span class="gps-dot off"></span><b>Live location</b><span class="muted">${GPS.errors && GPS.errors.length ? 'GPS service: ' + h(GPS.errors[0]) : 'Not found on ETIT'}</span>`;
       return;
     }
-    if (info) info.innerHTML = `<span class="gps-dot ${p.speed > 3 ? 'moving' : ''}"></span>${gpsText(p)}<span class="gps-open">Full map ›</span>`;
+    if (info) info.innerHTML = `<span class="gps-dot ${gpsOld(p) ? (gpsOld(p).bad ? 'off' : 'old') : p.speed > 3 ? 'moving' : ''}"></span>${gpsText(p)}<span class="gps-open">Full map ›</span>`;
     try { await loadLeaflet(); } catch (e) { if (box) box.innerHTML = `<div class="gps-wait">${h(e.message)}</div>`; return; }
     if (!GPS.unit) return;
     const ll = [p.lat, p.lon];

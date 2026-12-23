@@ -352,7 +352,7 @@ main { padding: 0 0 calc(84px + var(--safe-b)); }
 .gps-open { margin-left: auto; color: #1d4ed8; font-weight: 700; font-size: 13px; }
 .gps-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; display: inline-block; }
 .gps-dot.moving { background: #16a34a; box-shadow: 0 0 0 4px #16a34a33; }
-.gps-dot.off { background: #dc2626; }
+.gps-dot.off { background: #dc2626; } .gps-dot.old { background: #ea580c; } .gps-old { color: #c2410c; } .gps-dead { color: #b91c1c; }
 .gps-speed { color: #15803d; }
 .gps-stale { color: #b45309; font-weight: 700; }
 .gps-pin span { display: block; width: 22px; height: 22px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 2px 6px #0006; background: #64748b; }

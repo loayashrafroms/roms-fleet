@@ -127,6 +127,7 @@
     [/^(\d+) signed-in phones?$/, m => m[1] + ' موبايل مسجّل'],
     [/^Show (\d+) more$/, m => 'عرض ' + m[1] + ' أخرى'],
     [/^paired with (.+)$/, m => 'مقترن مع ' + m[1]],
+    [new RegExp('^Old location, ' + DUR + ' ago$', 'i'), m => 'موقع قديم من ' + count(m[1], m[2])], [new RegExp('^No GPS signal for ' + DUR + '$', 'i'), m => 'لا توجد إشارة GPS منذ ' + count(m[1], m[2])], [/^may have moved since$/, () => 'ممكن يكون اتحرك'],
     [/^Last signal (.+)$/, m => 'آخر إشارة ' + tr(m[1])],
     [/^via (.+)$/, m => 'عن طريق ' + m[1]],
     [/^live feed paused since (.+)$/, m => 'البث متوقف منذ ' + tr(m[1])],
