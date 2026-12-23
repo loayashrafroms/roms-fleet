@@ -4,7 +4,7 @@
   const CFG = window.ROMS_CONFIG || {};
   const $ = (s, el) => (el || document).querySelector(s);
   const app = $('#app'), sheet = $('#sheet');
-  const APP_V = '20';   // keep in step with sw.js VERSION
+  const APP_V = '21';   // keep in step with sw.js VERSION
   const I18N = window.ROMS_I18N || { ar: false, tr: x => x };
   const LOC = I18N.ar ? 'ar-EG-u-nu-latn' : 'en-GB';
   const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -171,8 +171,15 @@
       if (S.session) { S.offline = true; if (!silent && !netErr) toast(e.message); }
     } finally {
       S.loading = false; setSpin(false);
-      if (S.session) render();
+      if (S.session) { render(); refreshSheet(); }
     }
+  }
+  // A truck page left open follows new data too (unless someone is writing a note or using the full map)
+  function refreshSheet() {
+    const id = sheet.dataset.unit; if (!id || !sheet.classList.contains('open') || GPS.full || document.querySelector('.shx')) return;
+    const u = S.data.units.find(x => x.unit === id), nt = $('#noteText');
+    if (!u || refreshSheet.sig === id + JSON.stringify(u) || (nt && (nt.value || document.activeElement === nt))) return;
+    const top = sheet.scrollTop; openUnit(id); sheet.scrollTop = top;
   }
   // Owner pressed "Force update": drop the saved app files and reload the newest version
   function checkForce(ts) {
@@ -702,11 +709,12 @@
   /* ---------------- units ---------------- */
   function filteredUnits() {
     const f = S.f, q = f.q.trim().toLowerCase();
-    return S.data.units.filter(u =>
+    const l = S.data.units.filter(u =>
       (f.status === 'all' || u.statusKey === f.status) &&
       (f.type === 'all' || u.type === f.type) &&
       (f.project === 'all' || u.projectBase === f.project || (f.project === '—' && !u.projectBase)) &&
       (!q || [u.unit, u.paired, u.driver, u.activeWo, u.project, u.latestOpenRfr, u.garageLocation, (u.issues || []).join(' ')].join(' ').toLowerCase().indexOf(q) >= 0));
+    return f.rfr ? l.sort((a, b) => ((b.rf || {}).y || 0) - ((a.rf || {}).y || 0) || ((b.rf || {}).o || 0) - ((a.rf || {}).o || 0)) : l;
   }
   function unitCard(u) {
     const notes = (S.data.noteCounts || {})[u.unit];
@@ -717,6 +725,7 @@
       <div class="unit-line">
         <span class="muted">${h(u.type)}</span>
         ${u.projectBase ? `<span class="tag">${h(u.projectBase)}</span>` : ''}${u.rest ? '<span class="tag rest">24H Rest</span>' : ''}
+        ${S.f.rfr && u.rf ? `<span class="tag trfr">${u.rf.y} RFR${u.rf.y === 1 ? '' : 's'}</span>` : ''}
         ${notes ? `<span class="tag tnote">${notes} note${notes > 1 ? 's' : ''}</span>` : ''}
         <span class="muted" style="margin-left:auto">${h(u.timeInStatus)}</span>
       </div>
@@ -735,6 +744,7 @@
       <label class="search">${ICON.search}<input id="q" type="search" placeholder="Unit, driver, WO, RFR…" value="${h(S.f.q)}" autocomplete="off"></label>
       <div class="chips">
         <button class="chip ${S.f.status === 'all' ? 'on' : ''}" data-fs="all">All <em>${c.all}</em></button>
+        ${S.data.rfrInfo ? `<button class="chip ${S.f.rfr ? 'on' : ''}" id="fRfr">Most RFRs</button>` : ''}
         ${STATUS.map(s => `<button class="chip s-${s.key} ${S.f.status === s.key ? 'on' : ''}" data-fs="${s.key}">${s.short} <em>${c[s.key] || 0}</em></button>`).join('')}
       </div>
       <div class="filters2">
@@ -1046,7 +1056,7 @@
   function openUnit(id) {
     const u = S.data.units.find(x => x.unit === id);
     sheet.dataset.unit = id;
-    unitDetail = null;
+    unitDetail = null; refreshSheet.sig = id + JSON.stringify(u);
     sheet.innerHTML = unitSheetHtml(id, u);
     sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); sheet.scrollTop = 0;
     document.body.style.overflow = 'hidden';
@@ -1065,6 +1075,157 @@
     document.body.style.overflow = '';
   }
   window.addEventListener('popstate', () => { if (sheet.classList.contains('open')) closeSheet(); });
+
+  /* ---------------- share a truck: image card + short text ---------------- */
+  const SH_COL = { trip: '#16a34a', rfr: '#d97706', garage: '#dc2626', idle: '#475569', service: '#1b4586' };
+  const shLabel = u => ({ trip: 'On Trip', rfr: 'On Trip · RFR Open', garage: 'In Garage', idle: 'Idle', service: 'Service' })[u.statusKey] || u.status;
+  const AR = /[\u0600-\u06FF]/;
+  // "23/Dec 10:08 · New WO A → B · after 20 Minutes | …" → "10:08 AM, new work order (before: A)"
+  function lastChange(log) {
+    const p = String(log || '').split(' | ')[0].split(' · ').map(x => x.trim());
+    const m = (p[0] || '').match(/^(\d{1,2})\/([A-Za-z]{3})(?:\/\d{4})?\s+(\d{1,2}):(\d{2})/); if (!m || !p[1]) return '';
+    const now = new Date(), H = +m[3], time = ((H % 12) || 12) + ':' + m[4] + (H < 12 ? ' AM' : ' PM');
+    const today = +m[1] === now.getDate() && MONTHS[m[2].toLowerCase()] === now.getMonth();
+    const wo = p[1].match(/^New WO (\S+) → (\S+)$/), after = (p[2] || '').replace(/(\d+) (\w)/, (x, a, b) => a + ' ' + b.toLowerCase());
+    return (today ? time : m[1] + ' ' + m[2] + ', ' + time) + ', ' + (wo ? 'new work order (before: ' + wo[1] + ')' : p[1].replace(/^Project/, 'project') + (after ? ' (' + after + ')' : ''));
+  }
+  const withTimeout = (p, ms, d) => Promise.race([p.catch(() => d), new Promise(r => setTimeout(() => r(d), ms))]);
+  const places = {};
+  async function placeName(p) {
+    const k = p.lat.toFixed(3) + ',' + p.lon.toFixed(3); if (places[k]) return places[k];
+    const j = await (await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=16&accept-language=en&lat=' + p.lat + '&lon=' + p.lon)).json(), a = j.address || {};
+    let l = [a.road || a.hamlet, a.suburb || a.neighbourhood || a.quarter || a.village || a.town || a.city_district, a.city || a.state].filter(Boolean);
+    if (l.some(x => !AR.test(x))) l = l.filter(x => !AR.test(x));
+    return places[k] = l.filter((x, i) => l.indexOf(x) === i).join(', ');
+  }
+  const loadImg = (src, cors) => new Promise((ok, bad) => { const i = new Image(); if (cors) i.crossOrigin = 'anonymous'; i.onload = () => ok(i); i.onerror = bad; i.src = src; });
+  async function drawMap(g, p, x, y, w, ht, label, col) {
+    g.save(); g.beginPath(); g.rect(x, y, w, ht); g.clip(); g.fillStyle = '#e8edf3'; g.fillRect(x, y, w, ht);
+    const z = 16, T = 256 * 0.75, n = Math.pow(2, z), r = p.lat * Math.PI / 180, cx = (p.lon + 180) / 360 * n * T, cy = (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n * T, x0 = cx - w / 2, y0 = cy - ht * .55;
+    const jobs = [];
+    for (let i = Math.floor(x0 / T); i <= Math.floor((x0 + w) / T); i++) for (let j = Math.floor(y0 / T); j <= Math.floor((y0 + ht) / T); j++)
+      jobs.push(withTimeout(loadImg('https://tile.openstreetmap.org/' + z + '/' + i + '/' + j + '.png', true), 6000, null).then(im => { if (im) g.drawImage(im, x + i * T - x0, y + j * T - y0, T + .5, T + .5); }));
+    await Promise.all(jobs);
+    const px = x + w / 2, py = y + ht * .55, dot = (R, c) => { g.beginPath(); g.arc(px, py, R, 0, 7); g.fillStyle = c; g.fill(); };
+    dot(22, col + '40'); dot(13, '#fff'); dot(9, col);
+    g.font = '700 13px ' + SH_FONT; const tw = g.measureText(label).width + 22;
+    g.fillStyle = '#0b1f3a'; rr(g, px - tw / 2, py - 54, tw, 26, 8); g.fill(); g.fillStyle = '#fff'; g.textAlign = 'center'; g.fillText(label, px, py - 36.5);
+    g.font = '500 9.5px ' + SH_FONT; const c = '© OpenStreetMap', cw = g.measureText(c).width + 12;
+    g.fillStyle = '#ffffffcc'; g.fillRect(x + w - cw, y + ht - 16, cw, 16); g.fillStyle = '#334155'; g.textAlign = 'left'; g.fillText(c, x + w - cw + 6, y + ht - 5);
+    g.restore();
+  }
+  const SH_FONT = 'Roboto, -apple-system, "Segoe UI", "Noto Sans Arabic", Tahoma, sans-serif';
+  function rr(g, x, y, w, ht, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + ht, r); g.arcTo(x + w, y + ht, x, y + ht, r); g.arcTo(x, y + ht, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+  // One line of text that always fits: smaller first, then cut
+  function put(g, s, x, y, size, weight, col, max, align) {
+    s = String(s || '—'); g.fillStyle = col; g.textAlign = align || 'left'; g.direction = AR.test(s) && !/[A-Za-z]{3}/.test(s) ? 'rtl' : 'ltr';
+    for (let z = size; ; z -= .5) { g.font = weight + ' ' + z + 'px ' + SH_FONT; if (g.measureText(s).width <= max || z <= size * .72) break; }
+    if (g.measureText(s).width > max) { while (s.length > 2 && g.measureText(s + '…').width > max) s = s.slice(0, -1); s += '…'; }
+    g.fillText(s, x, y); g.direction = 'ltr';
+  }
+  async function shareData(id) {
+    const all = S.data.units, u = all.find(x => x.unit === id), mate = all.find(x => x.unit === u.paired);
+    const truck = u.type === 'Trailer' ? mate : u, trailer = u.type === 'Trailer' ? u : mate;
+    const d = unitDetail || await withTimeout(unitData(id), 8000, null);
+    let p = GPS.unit === id ? GPS.last : null;
+    if (!p) p = await withTimeout(api('gps', { units: [id] }).then(j => (j.data.pos || {})[id] || null), 7000, null);
+    const place = p ? await withTimeout(placeName(p), 3500, '') : '';
+    return { u: u, truck: truck ? truck.unit : u.type === 'Trailer' ? u.paired : '', trailer: trailer ? trailer.unit : u.type === 'Trailer' ? '' : u.paired, tr: (truck || {}).rf, tl: (trailer || {}).rf,
+      sup: d && d.pm && d.pm.supervisor, rfrs: (d && d.rfrs) || [], p: p, place: place, log: u.lastLog || (mate && mate.lastLog) || '', phones: u.phones || (mate && mate.phones) || [] };
+  }
+  async function shareCard(s) {
+    const u = s.u, W = 540, col = SH_COL[u.statusKey] || '#475569', garage = u.statusKey === 'garage';
+    const openCodes = s.rfrs.map(r => r.rfrCode).filter(Boolean), code = openCodes.join(', ') || String(u.latestOpenRfr || '').replace(/^RFR\s*/i, '');
+    const faults = []; s.rfrs.forEach(r => (r.issues || []).forEach(i => { if (faults.indexOf(i.text) < 0) faults.push(i.text); }));
+    if (!faults.length && code) (u.issues || []).forEach(t => faults.push(t));
+    const year = (S.data.rfrInfo || {}).year || String(new Date().getFullYear());
+    const gd = garage ? Number(u.daysInGarage) || 0 : 0;      // the whole stay, also when the project changed meanwhile
+    const cells = [['PROJECT', u.projectBase || 'No project'], ['SUPERVISOR', s.sup], ['DRIVER', u.driver || 'No driver'], garage ? ['GARAGE', u.garageLocation] : ['WORK ORDER', u.activeWo || 'None']];
+    cells.push(['RFRs IN ' + year, [s.tr && 'Truck ' + s.tr.y, s.tl && 'Trailer ' + s.tl.y].filter(Boolean).join(' · ')], ['OPEN RFR', code || 'None', code ? '#dc2626' : '#16a34a']);
+    const gridH = cells.length / 2 * 58, fl = faults.slice(0, 3), faultH = fl.length ? 34 + fl.length * 22 : 0, mapH = s.p ? 250 : 0;
+    const H = 82 + 92 + gridH + faultH + mapH + 62 + 34, K = 2, c = document.createElement('canvas'); c.width = W * K; c.height = H * K;
+    const g = c.getContext('2d'); g.scale(K, K); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+    const line = (x1, y1, x2, y2, k) => { g.strokeStyle = k || '#e6ebf2'; g.lineWidth = 1; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); };
+    const gr = g.createLinearGradient(0, 0, W, 82); gr.addColorStop(0, '#0b1f3a'); gr.addColorStop(1, '#16335f'); g.fillStyle = gr; g.fillRect(0, 0, W, 82);
+    try { const lg = await loadImg('logo-white.png'); g.drawImage(lg, 22, 18, 46 * lg.width / lg.height, 46); } catch (e) { put(g, 'Reliance', 22, 50, 24, 700, '#fff', 200); }
+    const now = new Date(), when = now.getDate() + ' ' + now.toLocaleDateString('en-GB', { month: 'short' }) + ' ' + now.getFullYear() + ', ' + ((now.getHours() % 12) || 12) + ':' + String(now.getMinutes()).padStart(2, '0') + (now.getHours() < 12 ? ' AM' : ' PM');
+    put(g, 'Vehicle Status Report', W - 22, 40, 17, 700, '#fff', 300, 'right'); put(g, 'ROMS Fleet · ' + when, W - 22, 59, 12.5, 400, '#93c5fd', 300, 'right');
+    let y = 82;
+    put(g, 'TRUCK', 22, y + 30, 11, 600, '#64748b', 120); put(g, s.truck || 'None', 22, y + 59, 25, 700, '#0b1f3a', 130);
+    put(g, 'TRAILER', 164, y + 30, 11, 600, '#64748b', 120); put(g, s.trailer || 'None', 164, y + 59, 25, 700, '#0b1f3a', 130);
+    const lab = shLabel(u); g.font = '700 16px ' + SH_FONT; const pw = Math.min(g.measureText(lab).width + 28, 220);
+    g.fillStyle = col; rr(g, W - 22 - pw, y + 19, pw, 31, 15.5); g.fill(); put(g, lab, W - 22 - pw / 2, y + 40.5, 16, 700, '#fff', pw - 20, 'center');
+    put(g, 'for ' + (gd > 1 ? gd + ' days' : String(u.timeInStatus || '').toLowerCase()) + (u.rest ? ' · 24H Rest' : ''), W - 22, y + 69, 12.5, 600, '#475569', 220, 'right');
+    y += 92; line(0, y, W, y, '#dbe3ec');
+    cells.forEach((k, i) => { const x = i % 2 ? W / 2 + 22 : 22, yy = y + Math.floor(i / 2) * 58; put(g, k[0], x, yy + 23, 11, 600, '#64748b', 220); put(g, k[1] === 0 ? '0' : k[1], x, yy + 44, 16, 600, k[2] || '#0b1f3a', W / 2 - 40); if (i % 2) line(0, yy + 58, W, yy + 58); });
+    line(W / 2, y, W / 2, y + gridH); y += gridH;
+    if (faultH) { g.fillStyle = '#fef2f2'; g.fillRect(0, y, W, faultH); put(g, 'FAULTS REPORTED' + (faults.length > 3 ? ' (3 of ' + faults.length + ')' : ''), 22, y + 22, 11, 600, '#b91c1c', 300); fl.forEach((f, i) => put(g, AR.test(f) ? f : '• ' + f, AR.test(f) ? W - 22 : 22, y + 44 + i * 22, 15, 500, '#0b1f3a', W - 44, AR.test(f) ? 'right' : 'left')); y += faultH; }
+    if (s.p) { await drawMap(g, s.p, 0, y, W, mapH, id_(s), s.p.speed > 3 ? '#16a34a' : '#475569'); y += mapH; }
+    if (s.p) {
+      const st = s.p.speed > 3 ? 'Moving at ' + Math.round(s.p.speed) + ' km/h' : s.p.ign === 'on' ? 'Stopped, engine on' : 'Parked';
+      put(g, s.place || s.p.lat.toFixed(5) + ', ' + s.p.lon.toFixed(5), 22, y + 27, 15, 600, '#0b1f3a', W - 44); put(g, st + ' · last GPS signal ' + gpsTime(s.p.time), 22, y + 46, 12.5, 400, '#64748b', W - 44);
+    } else { put(g, 'Location not available', 22, y + 27, 15, 600, '#0b1f3a', W - 44); put(g, 'No GPS signal for this truck right now', 22, y + 46, 12.5, 400, '#64748b', W - 44); }
+    y += 62; g.fillStyle = '#f1f5f9'; g.fillRect(0, y, W, 34);
+    put(g, 'Reliance Operations & Maintenance Services', 22, y + 21.5, 11.5, 400, '#64748b', 300); put(g, 'Sent by ' + ((S.user && S.user.name) || 'ROMS Fleet'), W - 22, y + 21.5, 11.5, 400, '#64748b', 200, 'right');
+    return new Promise((ok, bad) => c.toBlob(b => b ? ok(b) : bad(new Error('Could not make the image')), 'image/jpeg', .93));
+  }
+  const id_ = s => s.truck || s.trailer;
+  // "23 December 2026 19:48" → "7:48 PM" today, or "22 Dec, 7:48 PM"
+  function gpsTime(t) {
+    const m = String(t || '').match(/^(\d{1,2}) ([A-Za-z]{3})[a-z]* (\d{4}) (\d{1,2}):(\d{2})/); if (!m) return to12(t);
+    const n = new Date(), x = ((+m[4] % 12) || 12) + ':' + m[5] + (+m[4] < 12 ? ' AM' : ' PM');
+    return +m[1] === n.getDate() && MONTHS[m[2].toLowerCase()] === n.getMonth() ? x : m[1] + ' ' + m[2] + ', ' + x;
+  }
+  // Only what the image can't do (tap to call, tap to open) or doesn't show
+  function shareText(s) {
+    const l = [], c = lastChange(s.log);
+    if (s.phones.length) l.push('📞 *Driver:* ' + s.phones.join(' · '));
+    if (s.p) l.push('📍 *Open in Maps:* https://maps.google.com/?q=' + s.p.lat.toFixed(6) + ',' + s.p.lon.toFixed(6));
+    if (c) l.push('🕒 *Last change:* ' + c);
+    return l.join('\n');
+  }
+  async function openShare(id) {
+    const m = document.createElement('div'); m.className = 'shx';
+    m.innerHTML = `<div class="shx-box"><div class="shx-h"><b>Share ${h(id)}</b><button class="x" id="sxClose" aria-label="Close">×</button></div>
+      <div class="shx-body" id="sxBody"><div class="shx-wait"><i></i><span>Preparing the report…</span></div></div>
+      <div class="shx-f"><button class="btn" id="sxSend" disabled>${ICON.share}<span>Send</span></button><div><button class="shx-2" id="sxSave" disabled>Save image</button><button class="shx-2" id="sxCopy" disabled>Copy text</button></div></div></div>`;
+    document.body.appendChild(m);
+    let url = ''; const close = () => { m.remove(); if (url) URL.revokeObjectURL(url); };
+    $('#sxClose', m).onclick = close; m.onclick = e => { if (e.target === m) close(); };
+    try {
+      const s = await shareData(id), text = shareText(s), blob = await shareCard(s); if (!m.isConnected) return;
+      const file = new File([blob], id.replace(/[^\w-]/g, '_') + '-status.jpg', { type: 'image/jpeg' }); url = URL.createObjectURL(blob);
+      $('#sxBody', m).innerHTML = `<img src="${url}" alt="Vehicle status report"><pre class="no-tr note-text" dir="ltr">${h(text).replace(/\*([^*\n]+)\*/g, '<b>$1</b>')}</pre>`;
+      const copy = () => navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject();
+      const save = () => { const a = document.createElement('a'); a.href = url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); };
+      const can = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+      $('#sxSend', m).onclick = () => {
+        if (can) {
+          if (text) copy().catch(() => {});      // some phones drop the text next to an image: it is ready to paste
+          navigator.share({ files: [file], text: text }).then(() => { close(); if (isIOS && text) toast('Text copied. Paste it if WhatsApp left it out'); }).catch(e => { if (e && e.name !== 'AbortError') toast('Could not open the share menu. Use Save image'); });
+        } else { save(); copy().then(() => toast('Image saved, text copied'), () => toast('Image saved')); }
+      };
+      $('#sxSave', m).onclick = save; $('#sxCopy', m).onclick = () => copy().then(() => toast('Copied'), () => prompt('Copy', text));
+      m.querySelectorAll('.shx-f button').forEach(b => { b.disabled = false; }); if (!text) $('#sxCopy', m).style.display = 'none';
+    } catch (e) { const b = $('#sxBody', m); if (b) b.innerHTML = `<div class="empty">${h(e.message)}</div>`; }
+  }
+
+  /* ---------------- RFR record ---------------- */
+  const dayMs = s => { const m = String(s || '').match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/); return m ? new Date(m[3].length === 2 ? 2000 + +m[3] : +m[3], MONTHS[m[2].toLowerCase()], +m[1]).getTime() : 0; };
+  function rfrRecord(u) {
+    const r = u.rf, inf = S.data.rfrInfo; if (!r || !inf) return '';
+    const mate = S.data.units.find(x => x.unit === u.paired), t = dayMs(r.l), d0 = new Date(); d0.setHours(0, 0, 0, 0);
+    const n = t ? Math.max(0, Math.round((d0 - t) / 864e5)) : -1, last = n < 0 ? '—' : n === 0 ? 'Today' : n === 1 ? 'Yesterday' : n + ' days ago';
+    const cl = r.c == null ? '—' : r.c < 1 / 24 ? 'Under 1 hour' : r.c < 1 ? Math.round(r.c * 24) + (Math.round(r.c * 24) === 1 ? ' hour' : ' hours') : (Math.round(r.c * 10) / 10) + (r.c === 1 ? ' day' : ' days');
+    const avg = (inf.avg || {})[u.type] || 0, max = Math.max(avg * 3, r.y, 1), k = /critical/i.test(r.s) ? 'bad' : /watch/i.test(r.s) ? 'mid' : 'ok', s = dayMs(inf.since);
+    return `<div class="section"><div class="section-h"><h3>RFR record · ${h(inf.year)}</h3></div><div class="card rr">
+      <div class="rr-t"><div><b class="rr-n">${r.y}</b><span>RFRs reported this year</span></div>${r.s ? `<span class="rr-p ${k}">${h(k === 'mid' ? 'Needs watching' : r.s)}</span>` : ''}</div>
+      <div class="rr-m"><div><b class="${r.o ? 'neg' : 'pos'}">${r.o || 'None'}</b><span>Open now</span></div><div><b>${last}</b><span>Last RFR</span></div><div><b>${cl}</b><span>Avg. to close</span></div></div>
+      ${avg ? `<div class="rr-c"><p><span>Compared with the fleet</span><span>${u.type === 'Trailer' ? 'Average per trailer' : 'Average per truck'} <b>${avg}</b></span></p><div class="rr-b"><i class="${r.y > avg ? 'hi' : ''}" style="width:${Math.round(r.y / max * 100)}%"></i><u style="inset-inline-start:${Math.round(avg / max * 100)}%"></u></div></div>` : ''}
+      ${mate && mate.rf ? `<button class="rr-l" data-open="${h(mate.unit)}"><span><b>${h(mate.type)} ${h(mate.unit)}</b><em>RFRs reported this year</em></span><b>${mate.rf.y}</b></button>` : ''}
+      ${s && new Date(s).getMonth() > 0 ? `<div class="rr-f">Recorded since ${new Date(s).getDate()} ${new Date(s).toLocaleDateString(LOC, { month: 'short' })} ${new Date(s).getFullYear()}</div>` : ''}
+    </div></div>`;
+  }
 
   /* ---------------- live GPS (ETIT) ---------------- */
   const GPS = { unit: '', timer: null, last: null, mini: null, miniMk: null, full: null, fullMk: null, busy: false };
@@ -1231,6 +1392,7 @@
         </div>` : (perms().canNote === 'projects' ? '<div class="hint pad">You can add notes to trucks in your projects only.</div>' : '')}<div id="uNotes"><div class="loading">Loading…</div></div></div>
       </div>
       <div class="section"><div class="section-h"><h3>Open RFRs</h3></div><div class="card" id="uRfr"><div class="loading">Loading…</div></div></div>
+      ${rfrRecord(u)}
       <div class="section"><div class="section-h"><h3>Status history</h3></div><div class="card" id="uHist"><div class="loading">Loading…</div></div></div>
       <div style="height:calc(30px + var(--safe-b))"></div></div>`;
   }
@@ -1244,10 +1406,7 @@
     if (wb) wb.onclick = () => setWatch(sheet.dataset.unit, !wb.classList.contains('on'));
     const share = $('#shShare');
     if (share) share.onclick = () => {
-      const u = S.data.units.find(x => x.unit === sheet.dataset.unit); if (!u) return;
-      const text = `${u.unit}${u.paired ? ' + ' + u.paired : ''} — ${u.status} (${u.timeInStatus})\n${u.projectBase || ''} · ${u.driver || ''}${u.activeWo ? '\n' + u.activeWo : ''}${u.latestOpenRfr ? '\nRFR ' + u.latestOpenRfr : ''}`;
-      if (navigator.share) navigator.share({ text: text }).catch(() => {});
-      else navigator.clipboard.writeText(text).then(() => toast('Copied'));
+      if (S.data.units.some(x => x.unit === sheet.dataset.unit)) openShare(sheet.dataset.unit);
     };
     sheet.querySelectorAll('[data-phone]').forEach(b => b.onclick = () => openPhone(b.dataset.phone, sheet.dataset.unit));
     sheet.querySelectorAll('[data-open]').forEach(a => a.onclick = e => { e.preventDefault(); history.replaceState(null, '', location.href); openUnit(a.dataset.open); });
@@ -1310,6 +1469,7 @@
     app.querySelectorAll('[data-fs]').forEach(b => b.onclick = () => { S.f.status = b.dataset.fs; S.limit = 80; render.keepScroll = false; render(); });
     app.querySelectorAll('[data-ft]').forEach(b => b.onclick = () => { S.f.type = b.dataset.ft; S.limit = 80; render(); });
     app.querySelectorAll('[data-ff]').forEach(b => b.onclick = () => { S.feedFilter = b.dataset.ff; render(); });
+    const fr = $('#fRfr'); if (fr) fr.onclick = () => { S.f.rfr = !S.f.rfr; S.limit = 80; render(); };
     const fp = $('#fp'); if (fp) fp.onchange = () => { S.f.project = fp.value; S.limit = 80; render(); };
     const q = $('#q');
     if (q) q.oninput = () => { S.f.q = q.value; S.limit = 80; refreshUnitList(); bindList(); };

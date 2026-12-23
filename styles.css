@@ -687,3 +687,20 @@ main.enter .donut circle { animation: arcIn .9s cubic-bezier(.2,.8,.2,1) both; }
 .bk-dot { width: 11px; height: 11px; border-radius: 50%; background: #94a3b8; flex: none; margin: 0 6px; } .bk-dot.ok { background: #16a34a; } .bk-dot.failed { background: #dc2626; } .bk-dot.running, .bk-dot.asked { background: #f59e0b; }
 .bk-n { font-weight: 700; font-size: 13px; color: var(--muted); } .bk-err { color: #b91c1c !important; white-space: normal !important; }
 .adm-seg button { font-size: 11px; letter-spacing: -.1px; }
+
+/* share preview */
+.shx { position: fixed; inset: 0; z-index: 400; background: #0b1f3ab3; display: grid; place-items: end center; animation: rise .2s both; }
+.shx-box { width: 100%; max-width: 480px; max-height: 94vh; background: #f1f5f9; border-radius: 20px 20px 0 0; display: flex; flex-direction: column; overflow: hidden; }
+.shx-h { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px 10px; font-size: 17px; } .shx-h .x { font-size: 28px; line-height: 1; color: var(--muted); padding: 2px 8px; }
+.shx-body { overflow: auto; padding: 0 16px; flex: 1; min-height: 180px; } .shx-body img { width: 100%; display: block; border-radius: 12px; box-shadow: 0 2px 10px #0b1f3a26; }
+.shx-body pre { font: inherit; font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; background: #d9fdd3; color: #111b21; border-radius: 12px; padding: 10px 12px; margin: 10px 0 4px; } .shx-body pre:empty { display: none; }
+.shx-wait { display: grid; place-items: center; gap: 12px; padding: 70px 0; color: var(--muted); font-size: 14px; } .shx-wait i { width: 30px; height: 30px; border: 3px solid #cbd5e1; border-top-color: var(--navy); border-radius: 50%; animation: spin .8s linear infinite; }
+.shx-f { padding: 12px 16px calc(14px + var(--safe-b)); display: grid; gap: 8px; } .shx-f .btn { display: flex; justify-content: center; align-items: center; gap: 8px; padding: 14px; font-size: 16px; background: var(--navy); color: #fff; } .shx-f .btn:disabled, .shx-2:disabled { opacity: .45; }
+.shx-f > div { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .shx-2 { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 11px; font-weight: 700; font-size: 14px; }
+/* RFR record */
+.rr { overflow: hidden; } .rr-t { display: flex; justify-content: space-between; align-items: flex-start; padding: 16px 16px 12px; } .rr-n { display: block; font-size: 36px; line-height: 1; } .rr-t span { font-size: 13px; color: var(--muted); } .rr-t div span { display: block; margin-top: 5px; }
+.rr-t .rr-p { font-weight: 700; padding: 6px 12px; border-radius: 99px; } .rr-p.ok { background: #e8f7ee; color: #15803d; } .rr-p.mid { background: #fff6e0; color: #b45309; } .rr-p.bad { background: #fdecec; color: #b91c1c; }
+.rr-m { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 0 16px 14px; } .rr-m div { background: #f1f5f9; border-radius: 12px; padding: 10px; } .rr-m b { display: block; font-size: 15.5px; } .rr-m b.pos { color: #16a34a; } .rr-m b.neg { color: #dc2626; } .rr-m span { font-size: 11.5px; color: var(--muted); }
+.rr-c { padding: 0 16px 16px; } .rr-c p { display: flex; justify-content: space-between; margin: 0 0 7px; font-size: 13px; color: #475569; } .rr-b { position: relative; height: 9px; border-radius: 9px; background: #e2e8f0; } .rr-b i { position: absolute; inset-inline-start: 0; top: 0; bottom: 0; border-radius: 9px; background: #16a34a; } .rr-b i.hi { background: #d97706; } .rr-b u { position: absolute; top: -3px; bottom: -3px; width: 3px; border-radius: 3px; background: var(--navy); }
+.rr-l { width: 100%; display: flex; justify-content: space-between; align-items: center; text-align: start; border-top: 1px solid var(--line); padding: 13px 16px; font-size: 15px; } .rr-l em { display: block; font-style: normal; font-size: 12.5px; color: var(--muted); } .rr-l > b { font-size: 20px; }
+.rr-f { font-size: 12px; color: var(--muted); background: #f8fafc; border-top: 1px solid var(--line); padding: 10px 16px; } .tag.trfr { background: #fff6e0; color: #b45309; font-weight: 700; }
