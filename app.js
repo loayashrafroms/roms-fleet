@@ -4,7 +4,7 @@
   const CFG = window.ROMS_CONFIG || {};
   const $ = (s, el) => (el || document).querySelector(s);
   const app = $('#app'), sheet = $('#sheet');
-  const APP_V = '21';   // keep in step with sw.js VERSION
+  const APP_V = '22';   // keep in step with sw.js VERSION
   const I18N = window.ROMS_I18N || { ar: false, tr: x => x };
   const LOC = I18N.ar ? 'ar-EG-u-nu-latn' : 'en-GB';
   const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1141,9 +1141,9 @@
     const year = (S.data.rfrInfo || {}).year || String(new Date().getFullYear());
     const gd = garage ? Number(u.daysInGarage) || 0 : 0;      // the whole stay, also when the project changed meanwhile
     const cells = [['PROJECT', u.projectBase || 'No project'], ['SUPERVISOR', s.sup], ['DRIVER', u.driver || 'No driver'], garage ? ['GARAGE', u.garageLocation] : ['WORK ORDER', u.activeWo || 'None']];
-    cells.push(['RFRs IN ' + year, [s.tr && 'Truck ' + s.tr.y, s.tl && 'Trailer ' + s.tl.y].filter(Boolean).join(' · ')], ['OPEN RFR', code || 'None', code ? '#dc2626' : '#16a34a']);
+    const boxes = [s.tr && [s.tr.y, 'Truck ' + s.truck, SH_TRUCK], s.tl && [s.tl.y, 'Trailer ' + s.trailer, SH_TRAILER]].filter(Boolean), rfrH = boxes.length ? 122 : 46;
     const gridH = cells.length / 2 * 58, fl = faults.slice(0, 3), faultH = fl.length ? 34 + fl.length * 22 : 0, mapH = s.p ? 250 : 0;
-    const H = 82 + 92 + gridH + faultH + mapH + 62 + 34, K = 2, c = document.createElement('canvas'); c.width = W * K; c.height = H * K;
+    const H = 82 + 92 + gridH + rfrH + faultH + mapH + 62 + 34, K = 2, c = document.createElement('canvas'); c.width = W * K; c.height = H * K;
     const g = c.getContext('2d'); g.scale(K, K); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
     const line = (x1, y1, x2, y2, k) => { g.strokeStyle = k || '#e6ebf2'; g.lineWidth = 1; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); };
     const gr = g.createLinearGradient(0, 0, W, 82); gr.addColorStop(0, '#0b1f3a'); gr.addColorStop(1, '#16335f'); g.fillStyle = gr; g.fillRect(0, 0, W, 82);
@@ -1159,6 +1159,18 @@
     y += 92; line(0, y, W, y, '#dbe3ec');
     cells.forEach((k, i) => { const x = i % 2 ? W / 2 + 22 : 22, yy = y + Math.floor(i / 2) * 58; put(g, k[0], x, yy + 23, 11, 600, '#64748b', 220); put(g, k[1] === 0 ? '0' : k[1], x, yy + 44, 16, 600, k[2] || '#0b1f3a', W / 2 - 40); if (i % 2) line(0, yy + 58, W, yy + 58); });
     line(W / 2, y, W / 2, y + gridH); y += gridH;
+    g.fillStyle = '#f8fafc'; g.fillRect(0, y, W, rfrH); put(g, 'REPAIR REQUESTS (RFR) · ' + year, 22, y + 27, 11, 600, '#64748b', 220);
+    const op = code ? 'Open: ' + code : 'None open'; g.font = '700 13px ' + SH_FONT; const ow = Math.min(g.measureText(op).width + 24, 270);
+    g.fillStyle = code ? '#fee2e2' : '#dcfce7'; rr(g, W - 22 - ow, y + 11, ow, 25, 12.5); g.fill(); put(g, op, W - 22 - ow / 2, y + 28, 13, 700, code ? '#b91c1c' : '#15803d', ow - 18, 'center');
+    boxes.forEach((b, i) => {
+      const bw = boxes.length > 1 ? (W - 46) / 2 : W - 36, x = 18 + i * (bw + 10), by = y + 44;
+      g.fillStyle = '#fff'; g.strokeStyle = '#e2e8f0'; g.lineWidth = 1; rr(g, x, by, bw, 64, 13); g.fill(); g.stroke();
+      g.fillStyle = '#eaf0f8'; rr(g, x + 12, by + 10, 44, 44, 11); g.fill();
+      g.save(); g.translate(x + 21, by + 19); g.scale(26 / 24, 26 / 24); g.strokeStyle = '#16335f'; g.lineWidth = 1.8; g.lineJoin = 'round'; g.stroke(new Path2D(b[2])); g.restore();
+      put(g, String(b[0]), x + 68, by + 32, 27, 700, '#0b1f3a', 60); g.font = '700 27px ' + SH_FONT; const nw = g.measureText(String(b[0])).width;
+      put(g, b[0] === 1 ? 'RFR' : 'RFRs', x + 68 + nw + 6, by + 32, 15, 600, '#0b1f3a', 60); put(g, b[1], x + 68, by + 52, 13, 500, '#64748b', bw - 80);
+    });
+    y += rfrH;
     if (faultH) { g.fillStyle = '#fef2f2'; g.fillRect(0, y, W, faultH); put(g, 'FAULTS REPORTED' + (faults.length > 3 ? ' (3 of ' + faults.length + ')' : ''), 22, y + 22, 11, 600, '#b91c1c', 300); fl.forEach((f, i) => put(g, AR.test(f) ? f : '• ' + f, AR.test(f) ? W - 22 : 22, y + 44 + i * 22, 15, 500, '#0b1f3a', W - 44, AR.test(f) ? 'right' : 'left')); y += faultH; }
     if (s.p) { await drawMap(g, s.p, 0, y, W, mapH, id_(s), s.p.speed > 3 ? '#16a34a' : '#475569'); y += mapH; }
     if (s.p) {
@@ -1169,6 +1181,7 @@
     put(g, 'Reliance Operations & Maintenance Services', 22, y + 21.5, 11.5, 400, '#64748b', 300); put(g, 'Sent by ' + ((S.user && S.user.name) || 'ROMS Fleet'), W - 22, y + 21.5, 11.5, 400, '#64748b', 200, 'right');
     return new Promise((ok, bad) => c.toBlob(b => b ? ok(b) : bad(new Error('Could not make the image')), 'image/jpeg', .93));
   }
+  const SH_TRUCK = 'M1 5h13v11H1zM14 9h4l4 4v3h-8zM4 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0M16 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0', SH_TRAILER = 'M5 5h18v11H5zM5 14H1M13 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0M18 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0';
   const id_ = s => s.truck || s.trailer;
   // "23 December 2026 19:48" → "7:48 PM" today, or "22 Dec, 7:48 PM"
   function gpsTime(t) {
