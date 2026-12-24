@@ -1,12 +1,14 @@
 // Caches the app shell so ROMS Fleet opens instantly and offline.
 // Bump VERSION whenever you change any app file.
-const VERSION = 'roms-fleet-v23b';
+const VERSION = 'roms-fleet-v25';
 try { importScripts('i18n.js'); } catch (e) { /* notifications stay in English */ }
-const SHELL = ['./', './index.html', './styles.css', './app.js', './i18n.js', './config.js', './manifest.webmanifest',
+const SHELL = ['./', './index.html', './styles.css', './boot.js', './app.js', './i18n.js', './config.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png', './badge.png', './logo-white.png'];
+// The opening film is larger: if it cannot be saved now, the app still works and it is fetched later
+const EXTRA = ['./film.js', './film-still.webp', './film-still-wide.webp'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))).then(() => Promise.all(EXTRA.map(u => c.add(new Request(u, { cache: 'reload' })).catch(() => {}))))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -18,6 +20,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return; // API + Google go to network
+  if (url.searchParams.has('ping')) return; // connection check: never from the saved copy
   // Network first for the page itself (gets updates), cache first for the rest
   if (e.request.mode === 'navigate') {
     e.respondWith(fetch(e.request).then(r => {

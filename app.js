@@ -4,7 +4,7 @@
   const CFG = window.ROMS_CONFIG || {};
   const $ = (s, el) => (el || document).querySelector(s);
   const app = $('#app'), sheet = $('#sheet');
-  const APP_V = '23';   // keep in step with sw.js VERSION
+  const APP_V = '25';   // keep in step with sw.js VERSION
   const I18N = window.ROMS_I18N || { ar: false, tr: x => x };
   const LOC = I18N.ar ? 'ar-EG-u-nu-latn' : 'en-GB';
   const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -78,18 +78,93 @@
     if (ok) buzz(12);
     clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2600);
   }
-  const SPLASH = '<div class="splash"><img class="boot-logo" src="logo-white.png" alt="Reliance"><div class="boot-name">ROMS Fleet</div><div class="boot-bar"><i></i></div><div class="boot-sub">Loading fleet…</div></div>';
-  // Loading screen shown when the app opens
-  const bootStart = Date.now();
+  // The opening film is in boot.js + film.js. Sign-in, updates and language changes show the same scene as a still picture
+  const BOOT = document.getElementById('boot'), INTRO = window.ROMS_INTRO || null;
+  const DOTS = '<i class="dots"><i>.</i><i>.</i><i>.</i></i>';
+  const splash = (name, sub) => '<div class="splash"><div class="boot-text"><div class="boot-name">' + name + '</div><div class="boot-sub"><span>' + sub + '</span>' + DOTS + '</div></div></div>';
+  const SPLASH = splash('ROMS Fleet', 'Loading fleet');
+  /* What the opening screen says in each state */
+  const BOOT_TEXT = {
+    LOADING: ['', 'ROMS Fleet', 'Loading fleet'],
+    OFFLINE: ['wifi', 'No internet connection', 'Waiting for connection'],
+    SERVER_UNAVAILABLE: ['server', 'Unable to connect to server', 'Reconnecting'],
+    CONNECTION_RESTORED: ['wifi', 'Connection restored', 'Loading fleet'],
+  };
+  const BOOT_ICON = {
+    wifi: '<svg viewBox="0 0 48 48"><circle class="pulse" cx="24" cy="24" r="22"/><path class="w3" d="M7 19.500a24.500 24.500 0 0 1 34 0"/><path class="w2" d="M13 26a16 16 0 0 1 22 0"/><path class="w1" d="M18.700 32.300a7.800 7.800 0 0 1 10.600 0"/><circle class="w0" cx="24" cy="37.500" r="2"/><path class="slash" d="M9 7l30 34"/></svg>',
+    server: '<svg viewBox="0 0 48 48"><circle class="pulse" cx="24" cy="24" r="22"/><rect x="9" y="9" width="30" height="12" rx="3.500"/><rect x="9" y="27" width="30" height="12" rx="3.500"/><circle class="led" cx="15.500" cy="15" r="1.800"/><circle class="led b" cx="15.500" cy="33" r="1.800"/><path d="M22 15h11M22 33h11"/></svg>',
+  };
+  function bootSay(state) {
+    const t = BOOT_TEXT[state]; if (!t || !BOOT) return; const box = $('.boot-text', BOOT), was = BOOT.dataset.state || 'LOADING';
+    BOOT.dataset.state = state; if (state === 'LOADING' && was === 'LOADING') return;
+    // the same Wi-Fi icon turns from crossed out to connected
+    let ic = $('.boot-icon', BOOT); if (!ic) { ic = document.createElement('div'); ic.className = 'boot-icon'; box.prepend(ic); }
+    const kind = t[0] || ic.dataset.kind || ''; if (state === 'CONNECTION_RESTORED' && ic.dataset.kind) { /* keep the icon, only its state changes */ } else if (ic.dataset.kind !== kind) { ic.dataset.kind = kind; ic.innerHTML = BOOT_ICON[kind] || ''; }
+    ic.classList.toggle('hide', !t[0]);
+    const n = $('.boot-name', BOOT), sb = $('.boot-sub', BOOT); n.textContent = t[1]; sb.innerHTML = '<span>' + t[2] + '</span>' + DOTS; [n, sb].forEach(e => { e.style.animation = 'none'; void e.offsetWidth; e.style.animation = 'bootIn .5s ease both'; });
+    if (state === 'CONNECTION_RESTORED') buzz(12);
+  }
+  let bootGone = false;
+  if (INTRO) {
+    INTRO.on = st => {
+      if (st === 'DASHBOARD_TRANSITION') { bootGone = true; clearTimeout(bootDown.t); BOOT.classList.add('go'); if (BOOT.dataset.state === 'OFFLINE') delete BOOT.dataset.state; return; }
+      bootSay(st);
+    };
+    INTRO.onCovered = () => app.classList.add('reveal');      // the tank fills the screen: from here the app shows behind it
+    INTRO.onDone = () => { bootGone = true; INTRO.end(); BOOT.remove(); setTimeout(() => app.classList.remove('reveal'), 900); };
+  }
+  // Everything is ready: the truck uncovers the app (or the sign-in page)
   function hideBoot() {
-    const b = document.getElementById('boot'); if (!b || hideBoot.done) return; hideBoot.done = true;
-    setTimeout(() => { b.classList.add('out'); setTimeout(() => b.remove(), 450); }, Math.max(0, 1300 - (Date.now() - bootStart)));
+    if (!BOOT || bootGone) return; if (!INTRO) { bootGone = true; BOOT.remove(); return; }
+    INTRO.leave();
+  }
+  const bootUp = () => !!BOOT && !bootGone;
+  // No connection while opening. The trucks pull over and the app stays closed; it keeps trying by itself:
+  // every 3 s without internet, and 2, 4, 8, 16, then 20 s apart when only the server does not answer
+  async function bootDown() {
+    if (!bootUp() || bootDown.busy) return; bootDown.busy = true; clearTimeout(bootDown.t); bootDown.t = 0; if (INTRO) INTRO.stay();
+    const kind = navigator.onLine && await ping() ? 'SERVER_UNAVAILABLE' : 'OFFLINE'; bootDown.busy = false;
+    if (!bootUp() || !S.netDown) return;
+    bootDown.n = kind === bootDown.kind ? (bootDown.n || 0) + 1 : 0; bootDown.kind = kind; if (INTRO) INTRO.set(kind); else bootSay(kind);
+    bootDown.t = setTimeout(bootRetry, kind === 'OFFLINE' ? 3000 : Math.min(20000, 2000 * Math.pow(2, bootDown.n)));
+  }
+  async function bootRetry() {
+    clearTimeout(bootDown.t); bootDown.t = 0; if (!bootUp() || !S.netDown) return;
+    if (!navigator.onLine) { bootDown.t = setTimeout(bootRetry, 3000); return; }
+    const said = BOOT.dataset.state; if (said === 'OFFLINE' || said === 'SERVER_UNAVAILABLE') { INTRO.state = 'RECONNECTING'; BOOT.classList.add('trying'); }
+    try { await retryNet(); } finally { BOOT.classList.remove('trying'); if (INTRO && INTRO.state === 'RECONNECTING') INTRO.state = bootDown.kind; }
+    if (S.netDown && bootUp() && !bootDown.busy && !bootDown.t) bootDown();
+  }
+  function bootBack() {
+    clearTimeout(bootDown.t); bootDown.kind = ''; bootDown.n = 0; if (INTRO) INTRO.set('CONNECTION_RESTORED'); hideBoot();
+  }
+  // Is there internet at all? Asks for a tiny file next to the app, never from the phone's saved copy
+  async function ping() {
+    if (window.ROMS_MOCK) return !window.__off;
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 6000);
+    try { return (await fetch('manifest.webmanifest?ping=' + Date.now(), { cache: 'no-store', signal: c.signal })).ok; } catch (e) { return false; } finally { clearTimeout(t); }
+  }
+  // Does the app's server answer? (Wi-Fi without internet also counts as offline)
+  async function reach() {
+    if (!navigator.onLine) return false;
+    if (window.ROMS_MOCK) return !window.__off && !window.__srv;
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 6000);
+    try { await fetch(CFG.API_URL, { mode: 'no-cors', cache: 'no-store', signal: c.signal }); return true; } catch (e) { return false; } finally { clearTimeout(t); }
+  }
+  async function retryNet() {
+    if (S.session) return loadAll(true);
+    if (retryNet.busy) return; retryNet.busy = true;
+    try { if (await reach()) { renderLogin(); checkPending(); netBar('up'); } } finally { retryNet.busy = false; }
   }
   // Connection banner: stays while offline, says "Back online" when it returns
   function netBar(state) {
     let n = document.getElementById('net');
     if (!n) { n = document.createElement('div'); n.id = 'net'; n.className = 'net'; document.body.appendChild(n); }
     clearTimeout(netBar.t);
+    if (bootUp()) {      // still on the opening screen: say it there
+      if (state === 'down') { S.netDown = true; bootDown(); } else if (S.netDown) { S.netDown = false; bootBack(); }
+      return;
+    }
     if (state === 'down') {
       if (S.netDown) return; S.netDown = true;
       n.className = 'net down show'; n.innerHTML = '<b>No internet connection</b><span>Showing saved data · will update when you\'re back online</span>';
@@ -139,8 +214,11 @@
     let j;
     if (window.ROMS_MOCK) j = await window.ROMS_MOCK(action, body);
     else {
-      const res = await fetch(CFG.API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow' });
-      j = await res.json();
+      const stop = new AbortController(), t = action === 'boot' ? setTimeout(() => stop.abort(), 25000) : 0;      // a dead connection must not block the next try
+      try {
+        const res = await fetch(CFG.API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow', signal: stop.signal });
+        j = await res.json();
+      } finally { clearTimeout(t); }
     }
     if (!j.ok) {
       const msg = String(j.error || 'Something went wrong').replace(/^AUTH:\s*/, '');
@@ -166,8 +244,8 @@
       if (S.netDown) netBar('up');
       if (!silent) toast('Updated · sync ' + to12(S.data.lastSync || ''));
     } catch (e) {
-      const netErr = !navigator.onLine || e instanceof TypeError;
-      if (netErr) netBar('down');
+      const netErr = !navigator.onLine || e instanceof TypeError || e.name === 'AbortError';
+      if (netErr || (bootUp() && S.session)) netBar('down');      // while opening, a server fault also waits and tries again; a sign-in fault goes to the sign-in page
       if (S.session) { S.offline = true; if (!silent && !netErr) toast(e.message); }
     } finally {
       S.loading = false; setSpin(false);
@@ -190,13 +268,13 @@
     store.set('forceTs', ts); forceReload(); return true;
   }
   async function forceReload() {
-    const o = document.createElement('div'); o.className = 'boot';
-    o.innerHTML = '<div class="splash"><img class="boot-logo" src="logo-white.png" alt="Reliance"><div class="boot-name">Updating ROMS Fleet</div><div class="boot-bar"><i></i></div><div class="boot-sub">Getting the newest version…</div></div>';
+    const o = document.createElement('div'); o.className = 'boot still';
+    o.innerHTML = splash('Updating ROMS Fleet', 'Getting the newest version');
     document.body.appendChild(o);
     try {
       const keys = await caches.keys();
       await Promise.all(keys.filter(k => k !== 'roms-auth').map(k => caches.delete(k)));
-      await Promise.all(['./', 'index.html', 'app.js', 'i18n.js', 'styles.css', 'config.js', 'sw.js'].map(u => fetch(u, { cache: 'reload' }).catch(() => {})));
+      await Promise.all(['./', 'index.html', 'boot.js', 'film.js', 'app.js', 'i18n.js', 'styles.css', 'config.js', 'sw.js'].map(u => fetch(u, { cache: 'reload' }).catch(() => {})));
       const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
       if (reg) await reg.update().catch(() => {});
     } catch (e) { /* reload anyway */ }
@@ -416,7 +494,7 @@
     render.force = false;
     const owner = perms().isOwner;
     if (S.tab === 'admin' && !owner) S.tab = 'overview';
-    const anim = S.anim && !reduced; S.anim = false;
+    const anim = !reduced && S.anim; S.anim = false;
     const y = window.scrollY;
     let body = '';
     if (S.tab === 'overview') body = viewOverview();
@@ -426,7 +504,8 @@
     else if (S.tab === 'settings') body = viewSettings();
     else body = viewNotesShell();
     const ac = alertCount(), fu = openFollowUps();
-    app.innerHTML = `<main class="${anim ? 'enter' : ''}">${body}</main>
+    const was = !anim && render.tab === S.tab && !reduced ? [...app.querySelectorAll('.cnt')].map(e => e.textContent) : []; render.tab = S.tab;
+    app.innerHTML = `<main class="${anim ? 'enter ' + (anim === true ? '' : anim) : ''}">${body}</main>
       <nav class="tabbar ${owner ? 'six' : 'five'} ${anim ? 'anim' : ''}">
         ${tabBtn('overview', 'Overview', ICON.overview)}
         ${tabBtn('units', 'Units', ICON.units)}
@@ -436,7 +515,7 @@
         ${owner ? tabBtn('admin', 'Admin', ICON.admin, S.joins) : ''}
       </nav>`;
     bind();
-    if (anim) animateIn();
+    if (anim) animateIn(); else rollChanged(was);
     if (S.tab === 'notes') loadNotes();
     if (S.tab === 'admin') loadAdmin();
     if (S.tab === 'settings') bindSettings();
@@ -448,7 +527,7 @@
     return `<button data-tab="${id}" class="${S.tab === id ? 'on' : ''}">${icon}<span>${label}</span>${badge ? `<span class="badge">${badge > 99 ? '99+' : badge}</span>` : ''}</button>`;
   }
   function setTab(t) {
-    if (S.tab !== t) { S.anim = true; buzz(6); }
+    if (S.tab !== t) { const o = ['overview', 'units', 'alerts', 'notes', 'settings', 'admin']; S.anim = o.indexOf(t) > o.indexOf(S.tab) ? 'next' : 'prev'; buzz(6); }
     if (t === 'admin') { S.adm.users = null; S.adm.audit = null; if (S.joins) S.adm.sec = 'users'; }
     S.tab = t;
     if (t === 'alerts' && S.feed && S.feed.length) { /* mark seen after showing */ setTimeout(() => { S.feedSeen = S.feed[0].ts; store.set('feedSeen', S.feedSeen); }, 1500); }
@@ -488,6 +567,28 @@
       el.textContent = m[1] + (0).toFixed(dec) + m[3]; requestAnimationFrame(step);
     });
   }
+  // New data while you are looking: only the numbers that changed roll to their new value
+  function rollChanged(was) {
+    const now = [...app.querySelectorAll('.cnt')]; if (!was.length || was.length !== now.length) return;
+    now.forEach((el, i) => {
+      const end = el.textContent, a = was[i].match(/^(\D*)(\d+(?:\.\d+)?)(.*)$/), b = end.match(/^(\D*)(\d+(?:\.\d+)?)(.*)$/);
+      if (was[i] === end || !a || !b) return;
+      const x = parseFloat(a[2]), y = parseFloat(b[2]), dec = (b[2].split('.')[1] || '').length, t0 = performance.now();
+      el.classList.add('changed');
+      const step = t => { const p = Math.max(0, Math.min((t - t0) / 700, 1)), e = 1 - Math.pow(1 - p, 3); el.textContent = p < 1 ? b[1] + (x + (y - x) * e).toFixed(dec) + b[3] : end; if (p < 1) requestAnimationFrame(step); };
+      requestAnimationFrame(step);
+    });
+  }
+  // Bottom sheets: follow the finger down, and slide away when closed
+  if (!reduced) new MutationObserver(l => l.forEach(r => r.addedNodes.forEach(m => {
+    if (m.nodeType !== 1 || !m.matches('.menu, .shx')) return;
+    const p = m.firstElementChild; let y0 = null, dy = 0, t0 = 0;
+    m.remove = () => { if (m.dataset.out) return; m.dataset.out = 1; m.style.pointerEvents = 'none'; m.classList.add('closing'); p.style.transition = ''; p.style.transform = 'translateY(105%)'; setTimeout(() => Element.prototype.remove.call(m), 260); };
+    const top = e => { for (let n = e.target; n && n !== m; n = n.parentElement) if (n.scrollTop > 0) return false; return !e.target.closest('input, select, textarea'); };
+    p.addEventListener('touchstart', e => { y0 = e.touches.length === 1 && top(e) ? e.touches[0].clientY : null; dy = 0; t0 = Date.now(); }, { passive: true });
+    p.addEventListener('touchmove', e => { if (y0 == null) return; dy = e.touches[0].clientY - y0; if (dy <= 0) { p.style.transform = ''; return; } p.style.transition = 'none'; p.style.animation = 'none'; p.style.transform = `translateY(${dy}px)`; }, { passive: true });
+    p.addEventListener('touchend', () => { if (y0 == null || dy <= 6) return; y0 = null; p.style.transition = ''; if (dy > 130 || (dy > 40 && dy / (Date.now() - t0) > .6)) { const x = m.querySelector('#sxClose'); x ? x.click() : m.remove(); } else p.style.transform = ''; });
+  }))).observe(document.body, { childList: true });
   function markInboxSeen() {
     S.inboxShownSeen = S.inboxSeen;
     S.inboxSeen = Math.max(S.inboxSeen, ...(S.inbox || []).map(i => i.id));
@@ -923,7 +1024,7 @@
   // Changing language restarts the app, so nothing is left half in one language
   async function switchLang(l) {
     const o = document.createElement('div'); o.className = 'boot no-tr'; o.dir = l === 'ar' ? 'rtl' : 'ltr';
-    o.innerHTML = `<div class="splash"><img class="boot-logo" src="logo-white.png" alt="Reliance"><div class="boot-name">ROMS Fleet</div><div class="boot-bar"><i></i></div><div class="boot-sub">${l === 'ar' ? 'جاري إعادة تشغيل التطبيق بالعربية…' : 'Restarting in English…'}</div></div>`;
+    o.innerHTML = splash('ROMS Fleet', l === 'ar' ? 'جاري إعادة تشغيل التطبيق بالعربية' : 'Restarting in English');
     document.body.appendChild(o);
     store.set('lang', l);
     try {
@@ -1270,6 +1371,16 @@
     const hr = Math.floor(min / 60), d = Math.floor(hr / 24), n = d ? d + (d === 1 ? ' day' : ' days') : hr + (hr === 1 ? ' hour' : ' hours');
     return { bad: d > 0, ago: n + ' ago', text: d ? 'No GPS signal for ' + n : 'Old location, ' + n + ' ago' };
   }
+  // The dot drives to its new place instead of jumping (far jumps are not animated)
+  function glide(mk, ll) {
+    const a = mk.getLatLng(), b = L.latLng(ll), d = a.distanceTo(b), run = mk._run = {}; if (d < 1) return;
+    if (reduced || d > 3000) { mk.setLatLng(b); return; }
+    const t0 = performance.now(), ms = 2600;
+    const step = t => { if (mk._run !== run || !mk._map) return; const p = Math.max(0, Math.min(1, (t - t0) / ms)), e = p < .5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+      mk.setLatLng([a.lat + (b.lat - a.lat) * e, a.lng + (b.lng - a.lng) * e]); if (p < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  }
+  const setPin = (mk, p) => { const i = truckIcon(p); if (mk.options.icon.options.className !== i.options.className) mk.setIcon(i); };
   function gpsText(p) {
     if (!p) return '';
     const old = gpsOld(p);
@@ -1320,9 +1431,9 @@
       GPS.mini = L.map(box, { zoomControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false, tap: false, attributionControl: false }).setView(ll, 14);
       L.tileLayer(TILE, { maxZoom: 19 }).addTo(GPS.mini);
       GPS.miniMk = L.marker(ll, { icon: truckIcon(p), interactive: false }).addTo(GPS.mini);
-    } else if (GPS.mini) { GPS.miniMk.setLatLng(ll).setIcon(truckIcon(p)); GPS.mini.panTo(ll, { animate: true }); }
+    } else if (GPS.mini) { glide(GPS.miniMk, ll); setPin(GPS.miniMk, p); GPS.mini.panTo(ll, { animate: true }); }
     if (GPS.full) {
-      GPS.fullMk.setLatLng(ll).setIcon(truckIcon(p));
+      glide(GPS.fullMk, ll); setPin(GPS.fullMk, p);
       if (GPS.follow) GPS.full.panTo(ll, { animate: true });
       const fi = $('#gpsFullInfo'); if (fi) fi.innerHTML = gpsText(p);
       const gm = $('#gpsGmaps'); if (gm) gm.href = `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}`;
@@ -1939,10 +2050,10 @@
   document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (S.session) loadAll(true); else checkPending(); });
   setInterval(() => { if (!document.hidden) checkPending(); }, 10000);   // only does something while waiting for approval
   setInterval(() => { if (!document.hidden && S.session) loadAll(true); }, CFG.REFRESH_MS || 120000);
-  window.addEventListener('online', () => { if (S.session) loadAll(true); else netBar('up'); });
+  window.addEventListener('online', () => { if (bootUp() && S.netDown) bootRetry(); else if (S.session) loadAll(true); else if (S.netDown) retryNet(); });
   window.addEventListener('offline', () => netBar('down'));
   // While offline, check every 10 s so the banner clears as soon as the connection is really back
-  setInterval(() => { if (S.netDown && navigator.onLine) { if (S.session) loadAll(true); else netBar('up'); } }, 10000);
+  setInterval(() => { if (S.netDown && navigator.onLine && !bootUp()) retryNet(); }, 10000);
 
   /* ---------------- boot ---------------- */
   function boot() {
@@ -1960,10 +2071,11 @@
     } else if (['overview', 'units', 'alerts', 'notes', 'settings', 'admin'].indexOf(hash) >= 0) S.tab = hash;
 
     if (!navigator.onLine) netBar('down');
-    if (!S.session) { renderLogin(); checkPending(); return hideBoot(); }
+    if (!S.session) { renderLogin(); checkPending(); if (!S.netDown) reach().then(ok => { if (ok) hideBoot(); else netBar('down'); }); return; }
     render();
-    setTimeout(hideBoot, 5000); // never keep the loading screen longer than this
-    loadAll(true).then(hideBoot);
+    setTimeout(() => { if (bootUp() && !S.netDown && !INTRO.state.startsWith('DASH')) $('.boot-sub', BOOT).innerHTML = '<span>Slow connection, still trying</span>' + DOTS; }, 9000);
+    setTimeout(async () => { if (bootUp() && !S.netDown && !(await reach()) && bootUp() && !S.netDown) netBar('down'); }, 11000);   // Wi-Fi without internet
+    loadAll(true).then(() => { if (!S.netDown) hideBoot(); });
     if (hp.get('unit') && S.data) openUnit(hp.get('unit'));
   }
   if ('serviceWorker' in navigator && !window.ROMS_MOCK && location.protocol === 'https:') {

@@ -6,10 +6,10 @@
     // tabs, header
     'Overview': 'الرئيسية', 'Units': 'المركبات', 'Alerts': 'التنبيهات', 'Follow-ups': 'المتابعات', 'Admin': 'الإدارة', 'Settings': 'الإعدادات', 'Language': 'اللغة', 'Sign out of ROMS Fleet on this phone?': 'تسجّل الخروج من ROMS Fleet على هذا الموبايل؟',
     'Good morning': 'صباح الخير', 'Good afternoon': 'مساء الخير', 'Good evening': 'مساء الخير', 'Working late': 'مساء الخير',
-    'Loading fleet…': 'جاري تحميل الأسطول…', 'Offline': 'بدون إنترنت', 'saved data': 'بيانات محفوظة', 'Fleet Status': 'حالة الأسطول',
-    'No internet connection': 'لا يوجد اتصال بالإنترنت', 'Back online': 'رجع الاتصال', 'Fleet data updated': 'تم تحديث بيانات الأسطول',
+    'Loading fleet': 'جاري تحميل الأسطول', 'Offline': 'بدون إنترنت', 'saved data': 'بيانات محفوظة', 'Fleet Status': 'حالة الأسطول',
+    'No internet connection': 'لا يوجد اتصال بالإنترنت', 'Check your Wi-Fi or mobile data.': 'راجع الواي فاي أو بيانات الموبايل.', 'Trying again by itself': 'بنحاول تاني لوحدنا', 'Connection is back': 'رجع الاتصال', 'Waiting for connection': 'في انتظار الاتصال', 'Connection restored': 'رجع الاتصال', 'Unable to connect to server': 'تعذر الاتصال بالخادم', 'Reconnecting': 'جاري إعادة الاتصال', 'Opening the app': 'جاري فتح التطبيق', 'Slow connection, still trying': 'الاتصال بطيء، لسه بنحاول', 'Back online': 'رجع الاتصال', 'Fleet data updated': 'تم تحديث بيانات الأسطول',
     'Showing saved data': 'بنعرض البيانات المحفوظة', "will update when you're back online": 'هتتحدث أول ما النت يرجع',
-    'Updating ROMS Fleet': 'جاري تحديث ROMS Fleet', 'Getting the newest version…': 'جاري تنزيل أحدث نسخة…',
+    'Updating ROMS Fleet': 'جاري تحديث ROMS Fleet', 'Getting the newest version': 'جاري تنزيل أحدث نسخة',
     // roles
     'Owner': 'المالك', 'Manager': 'مدير', 'Section Head': 'رئيس قسم', 'Supervisor': 'مشرف', 'Operation': 'تشغيل',
     // status
