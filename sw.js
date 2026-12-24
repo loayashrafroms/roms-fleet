@@ -1,9 +1,9 @@
 // Caches the app shell so ROMS Fleet opens instantly and offline.
 // Bump VERSION whenever you change any app file.
-const VERSION = 'roms-fleet-v23';
+const VERSION = 'roms-fleet-v23b';
 try { importScripts('i18n.js'); } catch (e) { /* notifications stay in English */ }
 const SHELL = ['./', './index.html', './styles.css', './app.js', './i18n.js', './config.js', './manifest.webmanifest',
-  './icon-192.png', './icon-512.png', './apple-touch-icon.png', './logo-white.png'];
+  './icon-192.png', './icon-512.png', './apple-touch-icon.png', './badge.png', './logo-white.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
@@ -65,7 +65,7 @@ async function onPush() {
     }
   } catch (err) { /* fall through to the generic notification */ }
   const ar = !!(a && a.lang === 'ar' && self.ROMS_I18N), tr = s => ar ? self.ROMS_I18N.tr(s) : s;
-  const show = (title, o) => self.registration.showNotification(title, Object.assign({ icon: 'icon-192.png', badge: 'icon-192.png', dir: ar ? 'rtl' : 'auto', lang: ar ? 'ar' : 'en' }, o));
+  const show = (title, o) => self.registration.showNotification(title, Object.assign({ icon: 'icon-192.png', badge: 'badge.png', dir: ar ? 'rtl' : 'auto', lang: ar ? 'ar' : 'en' }, o));
 
   if (!items.length) {
     // Already shown by an earlier push: phones require something on screen, so refresh the last one quietly
@@ -74,13 +74,15 @@ async function onPush() {
     return show('ROMS Fleet', { body: tr('New fleet updates — tap to view'), tag: 'generic', data: { url: './#alerts' } });
   }
 
-  const trucks = new Map();
+  // Newest on top: inside a truck's notification the latest change is the first line, and the latest notification is shown last
+  // so that the phone puts it above the others
+  const trucks = new Map(), jobs = [];
   for (const i of items) {
     if (isTruckNews(i)) { if (!trucks.has(i.unit)) trucks.set(i.unit, []); trucks.get(i.unit).push(i); continue; }
     const own = i.kind === 'broadcast';   // the Owner's own words are never translated
-    await show(own ? i.title : tr(i.title), { body: own ? i.body : tr(i.body), tag: 'n-' + i.id, data: { url: i.unit ? './#unit=' + encodeURIComponent(i.unit) : i.kind === 'join' ? './#admin' : './#alerts' } });
+    jobs.push([i.id, () => show(own ? i.title : tr(i.title), { body: own ? i.body : tr(i.body), tag: 'n-' + i.id, data: { url: i.unit ? './#unit=' + encodeURIComponent(i.unit) : i.kind === 'join' ? './#admin' : './#alerts' } })]);
   }
-  for (const [unit, list] of trucks) {
+  for (const [unit, list] of trucks) jobs.push([list[list.length - 1].id, async () => {
     const tag = 'truck-' + unit;
     const old = (await self.registration.getNotifications({ tag: tag }))[0];
     let lines = (old && old.data && old.data.lines) || [];
@@ -89,9 +91,11 @@ async function onPush() {
     lines = lines.slice(-8);
     const last = list[list.length - 1], parts = String(last.body).split(' · ');
     const detail = (last.kind === 'time' ? parts.slice(0, -1) : parts.slice(1, -1)).join(' · ');
-    await show(unit + (last.type ? ' · ' + tr(last.type) : ''), { body: lines.map(tr).concat(detail ? [tr(detail)] : []).join('\n'),
+    await show(unit + (last.type ? ' · ' + tr(last.type) : ''), { body: lines.map(tr).reverse().concat(detail ? [tr(detail)] : []).join('\n'),
       tag: tag, renotify: true, data: { url: './#unit=' + encodeURIComponent(unit), lines: lines } });
-  }
+  }]);
+  jobs.sort((x, y) => x[0] - y[0]);
+  for (const j of jobs) await j[1]();
 }
 
 self.addEventListener('notificationclick', e => {
