@@ -1,13 +1,14 @@
 // Opening film host. The film itself (3D trucks, highway, camera) is film.js; this file decides which version to play,
 // runs it away from the page when the phone allows it, and falls back to a still picture when it cannot run.
 // States: INTRO, CHECKING_CONNECTION, LOADING, OFFLINE, RECONNECTING, SERVER_UNAVAILABLE, CONNECTION_RESTORED, READY, DASHBOARD_TRANSITION
-(function () {
-  const box = document.getElementById('boot'); if (!box) return;
+// Used when the app opens, and again when the connection is lost while someone is using it
+window.ROMS_START = function (box, how) {
+  if (!box) return null; how = how || {};
   const FILM_EVERY_OPEN = true;      // true: the full logo film every time the app is opened. false: once a day, then a short version
   const get = (s, k) => { try { return s.getItem(k); } catch (e) { return null; } }, put = (s, k, v) => { try { s.setItem(k, v); } catch (e) { /* private mode */ } };
   const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches, opt = window.ROMS_FILM_OPT || {};
   const day = new Date().toDateString(), nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
-  const full = opt.full !== undefined ? opt.full : !/unit=|session=|pending=|error=/.test(location.hash) && !(nav && nav.type === 'reload') && (FILM_EVERY_OPEN || get(localStorage, 'roms.filmDay') !== day);
+  const full = how.full !== undefined ? how.full : opt.full !== undefined ? opt.full : !/unit=|session=|pending=|error=/.test(location.hash) && !(nav && nav.type === 'reload') && (FILM_EVERY_OPEN || get(localStorage, 'roms.filmDay') !== day);
   const gl2 = () => { try { const c = document.createElement('canvas').getContext('webgl2'); const ok = !!c; if (c) { const e = c.getExtension('WEBGL_lose_context'); if (e) e.loseContext(); } return ok; } catch (e) { return false; } };
   const mem = navigator.deviceMemory || 4, cores = navigator.hardwareConcurrency || 4, weak = mem <= 1 || cores <= 2 && !opt.force;
   const mode = reduced || weak || opt.still || !gl2() ? 'still' : 'film';
@@ -37,7 +38,7 @@
       catch (e) { worker = null; const c = canvas.cloneNode(); canvas.replaceWith(c); canvas = c; onPage(); }
     } else onPage();
   }
-  function stopFilm() { if (ended) return; ended = true; if (send) send({ cmd: 'end' }); if (canvas) { canvas.remove(); canvas = null; } removeEventListener('resize', onSize); document.removeEventListener('visibilitychange', onShow); }
+  function stopFilm() { if (ended) return; ended = true; if (send) send({ cmd: 'end' }); if (worker) { const w = worker; setTimeout(() => w.terminate(), 1000); } if (canvas) { canvas.remove(); canvas = null; } removeEventListener('resize', onSize); document.removeEventListener('visibilitychange', onShow); }
   const onSize = () => send && send(Object.assign({ cmd: 'size' }, size())), onShow = () => send && send({ cmd: 'show', on: !document.hidden });      // no drawing while the app is in the background
   const guard = () => { clearTimeout(wd); wd = setTimeout(() => { if (!X.done) still(); }, X.state === 'INTRO' || X.state === 'LOADING' ? 6500 : 9500); };
   X.set = s => { want = s; if (X.mode === 'still') return tell(s); if (send) send({ cmd: 'state', state: s }); };
@@ -48,4 +49,6 @@
   X.end = stopFilm;
   if (mode === 'film') { addEventListener('resize', onSize); document.addEventListener('visibilitychange', onShow); start(); }
   box.addEventListener('click', X.skip);
-})();
+  return X;
+};
+window.ROMS_START(document.getElementById('boot'));

@@ -1,6 +1,6 @@
 // Caches the app shell so ROMS Fleet opens instantly and offline.
 // Bump VERSION whenever you change any app file.
-const VERSION = 'roms-fleet-v25';
+const VERSION = 'roms-fleet-v26';
 try { importScripts('i18n.js'); } catch (e) { /* notifications stay in English */ }
 const SHELL = ['./', './index.html', './styles.css', './boot.js', './app.js', './i18n.js', './config.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png', './badge.png', './logo-white.png'];

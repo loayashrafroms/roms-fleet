@@ -4,7 +4,7 @@
   const CFG = window.ROMS_CONFIG || {};
   const $ = (s, el) => (el || document).querySelector(s);
   const app = $('#app'), sheet = $('#sheet');
-  const APP_V = '25';   // keep in step with sw.js VERSION
+  const APP_V = '26';   // keep in step with sw.js VERSION
   const I18N = window.ROMS_I18N || { ar: false, tr: x => x };
   const LOC = I18N.ar ? 'ar-EG-u-nu-latn' : 'en-GB';
   const reduced = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -79,7 +79,7 @@
     clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2600);
   }
   // The opening film is in boot.js + film.js. Sign-in, updates and language changes show the same scene as a still picture
-  const BOOT = document.getElementById('boot'), INTRO = window.ROMS_INTRO || null;
+  let BOOT = document.getElementById('boot'), INTRO = window.ROMS_INTRO || null;
   const DOTS = '<i class="dots"><i>.</i><i>.</i><i>.</i></i>';
   const splash = (name, sub) => '<div class="splash"><div class="boot-text"><div class="boot-name">' + name + '</div><div class="boot-sub"><span>' + sub + '</span>' + DOTS + '</div></div></div>';
   const SPLASH = splash('ROMS Fleet', 'Loading fleet');
@@ -95,7 +95,7 @@
     server: '<svg viewBox="0 0 48 48"><circle class="pulse" cx="24" cy="24" r="22"/><rect x="9" y="9" width="30" height="12" rx="3.500"/><rect x="9" y="27" width="30" height="12" rx="3.500"/><circle class="led" cx="15.500" cy="15" r="1.800"/><circle class="led b" cx="15.500" cy="33" r="1.800"/><path d="M22 15h11M22 33h11"/></svg>',
   };
   function bootSay(state) {
-    const t = BOOT_TEXT[state]; if (!t || !BOOT) return; const box = $('.boot-text', BOOT), was = BOOT.dataset.state || 'LOADING';
+    const t = BOOT_TEXT[state]; if (!t || !BOOT || BOOT.dataset.state === state) return; const box = $('.boot-text', BOOT), was = BOOT.dataset.state || 'LOADING';
     BOOT.dataset.state = state; if (state === 'LOADING' && was === 'LOADING') return;
     // the same Wi-Fi icon turns from crossed out to connected
     let ic = $('.boot-icon', BOOT); if (!ic) { ic = document.createElement('div'); ic.className = 'boot-icon'; box.prepend(ic); }
@@ -105,13 +105,29 @@
     if (state === 'CONNECTION_RESTORED') buzz(12);
   }
   let bootGone = false;
-  if (INTRO) {
+  function bindIntro() {
+    if (!INTRO) return; const BOX = BOOT, I = INTRO;
     INTRO.on = st => {
-      if (st === 'DASHBOARD_TRANSITION') { bootGone = true; clearTimeout(bootDown.t); BOOT.classList.add('go'); if (BOOT.dataset.state === 'OFFLINE') delete BOOT.dataset.state; return; }
+      if (st === 'DASHBOARD_TRANSITION') { bootGone = true; clearTimeout(bootDown.t); BOX.classList.add('go'); return; }
       bootSay(st);
     };
     INTRO.onCovered = () => app.classList.add('reveal');      // the tank fills the screen: from here the app shows behind it
-    INTRO.onDone = () => { bootGone = true; INTRO.end(); BOOT.remove(); setTimeout(() => app.classList.remove('reveal'), 900); };
+    INTRO.onDone = () => { bootGone = true; I.end(); BOX.remove(); setTimeout(() => app.classList.remove('reveal'), 900); };
+  }
+  bindIntro();
+  // Connection lost while the app is in use: the trucks pull over in front of the page. Nothing behind it is touched,
+  // so the same page (and a half-written note) is there when the truck uncovers it again.
+  // A short wait and a real check first, so a blink of the signal or a phone waking up does not trigger it
+  async function goOffline() {
+    if (bootUp() || goOffline.busy || !window.ROMS_START) return; goOffline.busy = true;
+    try {
+      await new Promise(r => setTimeout(r, 1500));
+      if (!S.netDown || document.hidden || bootUp() || (navigator.onLine && await ping()) || !S.netDown || document.hidden) return;
+      const n = document.getElementById('net'); if (n) n.classList.remove('show');
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      BOOT = document.createElement('div'); BOOT.id = 'boot'; BOOT.className = 'boot lost'; BOOT.innerHTML = splash('ROMS Fleet', 'Loading fleet'); document.body.appendChild(BOOT);
+      bootGone = false; bootDown.kind = ''; bootDown.n = 0; bootSay('OFFLINE'); INTRO = window.ROMS_START(BOOT, { full: false }); bindIntro(); buzz(20); bootDown();
+    } finally { goOffline.busy = false; }
   }
   // Everything is ready: the truck uncovers the app (or the sign-in page)
   function hideBoot() {
@@ -166,7 +182,7 @@
       return;
     }
     if (state === 'down') {
-      if (S.netDown) return; S.netDown = true;
+      const was = S.netDown; S.netDown = true; goOffline(); if (was) return;
       n.className = 'net down show'; n.innerHTML = '<b>No internet connection</b><span>Showing saved data · will update when you\'re back online</span>';
     } else if (S.netDown) {
       S.netDown = false;
@@ -214,11 +230,11 @@
     let j;
     if (window.ROMS_MOCK) j = await window.ROMS_MOCK(action, body);
     else {
-      const stop = new AbortController(), t = action === 'boot' ? setTimeout(() => stop.abort(), 25000) : 0;      // a dead connection must not block the next try
+      const stop = new AbortController(), t = action === 'boot' ? setTimeout(() => stop.abort(), 25000) : 0; if (action === 'boot') api.stop = stop;      // a dead connection must not block the next try
       try {
         const res = await fetch(CFG.API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow', signal: stop.signal });
         j = await res.json();
-      } finally { clearTimeout(t); }
+      } finally { clearTimeout(t); if (api.stop === stop) api.stop = null; }
     }
     if (!j.ok) {
       const msg = String(j.error || 'Something went wrong').replace(/^AUTH:\s*/, '');
@@ -2051,7 +2067,7 @@
   setInterval(() => { if (!document.hidden) checkPending(); }, 10000);   // only does something while waiting for approval
   setInterval(() => { if (!document.hidden && S.session) loadAll(true); }, CFG.REFRESH_MS || 120000);
   window.addEventListener('online', () => { if (bootUp() && S.netDown) bootRetry(); else if (S.session) loadAll(true); else if (S.netDown) retryNet(); });
-  window.addEventListener('offline', () => netBar('down'));
+  window.addEventListener('offline', () => { if (api.stop) api.stop.abort(); netBar('down'); });      // a request still waiting would block the next try
   // While offline, check every 10 s so the banner clears as soon as the connection is really back
   setInterval(() => { if (S.netDown && navigator.onLine && !bootUp()) retryNet(); }, 10000);
 
